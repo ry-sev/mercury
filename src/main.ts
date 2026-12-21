@@ -14,7 +14,6 @@ function fail(message: string): never {
     note.textContent = message;
     note.hidden = false;
   }
-  document.querySelector<HTMLElement>("#turn")?.remove();
   throw new Error(message);
 }
 
@@ -98,7 +97,6 @@ function layout(): void {
   const cssHeight = cssWidth / ASPECT;
   canvas.style.width = `${cssWidth}px`;
   canvas.style.height = `${cssHeight}px`;
-  document.documentElement.style.setProperty("--frame-height", `${cssHeight}px`);
 
   const limit = Math.min(MAX_WIDTH, gpu.device.limits.maxTextureDimension2D);
   const scale = Math.min(window.devicePixelRatio || 1, limit / cssWidth);

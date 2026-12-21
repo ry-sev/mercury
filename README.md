@@ -48,8 +48,7 @@ Then open the address Vite prints.
 On a phone or tablet, the first tap starts the sound and goes fullscreen,
 turning the picture to landscape where the browser allows it. After that a tap
 pauses and resumes, or goes back to fullscreen if you have left it. iPhone
-Safari cannot make a page fullscreen, so there you turn the phone yourself;
-held upright, the page asks you to.
+Safari cannot make a page fullscreen, so there you turn the phone yourself.
 
 Options in the address bar:
 

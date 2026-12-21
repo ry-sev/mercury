@@ -57,25 +57,3 @@ body {
 #hint.gone {
   opacity: 0;
 }
-
-/* On a phone held upright the widescreen frame is a thin strip; suggest turning it. */
-#turn {
-  display: none;
-  grid-area: 1 / 1;
-  margin: 0;
-  translate: 0 calc(var(--frame-height, 0px) / 2 + 28px);
-  color: #9aa09d;
-  font:
-    12px/1 ui-sans-serif,
-    system-ui,
-    sans-serif;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-  pointer-events: none;
-}
-
-@media (pointer: coarse) and (orientation: portrait) {
-  #turn {
-    display: block;
-  }
-}
