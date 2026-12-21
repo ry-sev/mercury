@@ -329,6 +329,11 @@ export class Soundtrack {
   /** Must be called from a user gesture. */
   start(): void {
     if (this.ctx) return;
+    // iOS treats web audio as incidental and silences it with the ring/silent
+    // switch. Declaring it as playback, as a music or video player would, keeps
+    // it audible. Safari 17+ only, and not in every browser's type definitions.
+    const session = (navigator as Navigator & { audioSession?: { type: string } }).audioSession;
+    if (session) session.type = "playback";
     this.ctx = new AudioContext({ latencyHint: "playback" });
     this.graph = buildSound(this.ctx);
     this.graph.start(this.ctx.currentTime);

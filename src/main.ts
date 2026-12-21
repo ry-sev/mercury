@@ -14,6 +14,7 @@ function fail(message: string): never {
     note.textContent = message;
     note.hidden = false;
   }
+  document.querySelector<HTMLElement>("#turn")?.remove();
   throw new Error(message);
 }
 
@@ -83,12 +84,21 @@ function applyHdr(): void {
 hdrScreen.addEventListener("change", applyHdr);
 applyHdr();
 
-/** Fit a 1.85:1 frame inside the window, letterboxed or pillarboxed as needed. */
+/**
+ * Fit a 1.85:1 frame inside the window, letterboxed or pillarboxed as needed,
+ * within the safe area the body's padding leaves clear of notches.
+ */
 function layout(): void {
-  const cssWidth = Math.min(window.innerWidth, window.innerHeight * ASPECT);
+  const inset = getComputedStyle(document.body);
+  const availableWidth =
+    window.innerWidth - parseFloat(inset.paddingLeft) - parseFloat(inset.paddingRight);
+  const availableHeight =
+    window.innerHeight - parseFloat(inset.paddingTop) - parseFloat(inset.paddingBottom);
+  const cssWidth = Math.max(1, Math.min(availableWidth, availableHeight * ASPECT));
   const cssHeight = cssWidth / ASPECT;
   canvas.style.width = `${cssWidth}px`;
   canvas.style.height = `${cssHeight}px`;
+  document.documentElement.style.setProperty("--frame-height", `${cssHeight}px`);
 
   const limit = Math.min(MAX_WIDTH, gpu.device.limits.maxTextureDimension2D);
   const scale = Math.min(window.devicePixelRatio || 1, limit / cssWidth);
@@ -107,8 +117,12 @@ layout();
 
 // Browsers hold sound back until the page has been clicked or a key pressed.
 const sound = new Soundtrack();
+const touchScreen = window.matchMedia("(pointer: coarse)").matches;
 const hint = document.querySelector<HTMLElement>("#hint");
-if (hint && heldFrame === null) hint.hidden = false;
+if (hint && heldFrame === null) {
+  if (touchScreen) hint.textContent = "Tap for sound";
+  hint.hidden = false;
+}
 
 function startSound(): void {
   if (heldFrame !== null || sound.started) return;
@@ -125,15 +139,65 @@ function syncSound(): void {
   sound.setRunning(!paused && !document.hidden);
 }
 
-window.addEventListener("pointerdown", startSound);
+function togglePause(): void {
+  paused = !paused;
+  syncSound();
+}
+
+/** Go fullscreen and, on a phone or tablet, hold the screen in landscape where the browser allows it. */
+function enterFullscreen(): void {
+  if (!document.fullscreenEnabled || document.fullscreenElement) return;
+  document.documentElement
+    .requestFullscreen({ navigationUI: "hide" })
+    .then(() => {
+      if (!touchScreen) return;
+      // Not in every browser's type definitions, and refused outside fullscreen or on desktop.
+      const orientation = screen.orientation as ScreenOrientation & {
+        lock?: (orientation: "landscape") => Promise<void>;
+      };
+      return orientation.lock?.("landscape");
+    })
+    .catch(() => undefined);
+}
+
+/**
+ * A tap stands in for the keyboard. The first starts the sound and goes
+ * fullscreen. After that a tap goes back to fullscreen if it was left, and
+ * otherwise pauses and resumes. iPhone Safari has no fullscreen for pages, so
+ * there every tap after the first pauses and resumes.
+ */
+function tap(): void {
+  const first = heldFrame === null && !sound.started;
+  startSound();
+  if (first || (document.fullscreenEnabled && !document.fullscreenElement)) enterFullscreen();
+  else togglePause();
+}
+
+// A mouse starts the sound on press. A touch counts once the finger lifts
+// without having moved, since browsers only allow sound and fullscreen from
+// a completed tap, and a swipe or pinch should do nothing.
+let touchStart: { x: number; y: number } | null = null;
+window.addEventListener("pointerdown", (event) => {
+  if (event.pointerType === "mouse") startSound();
+  else if (event.isPrimary) touchStart = { x: event.clientX, y: event.clientY };
+  else touchStart = null;
+});
+window.addEventListener("pointerup", (event) => {
+  if (event.pointerType === "mouse" || !event.isPrimary || !touchStart) return;
+  const moved = Math.hypot(event.clientX - touchStart.x, event.clientY - touchStart.y);
+  touchStart = null;
+  if (moved < 12) tap();
+});
+window.addEventListener("pointercancel", () => {
+  touchStart = null;
+});
 document.addEventListener("visibilitychange", syncSound);
 
 window.addEventListener("keydown", (event) => {
   if (event.metaKey || event.ctrlKey || event.altKey) return;
   startSound();
   if (event.code === "Space") {
-    paused = !paused;
-    syncSound();
+    togglePause();
     event.preventDefault();
   } else if (event.code === "KeyM") {
     sound.toggleMute();
