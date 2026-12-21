@@ -6,6 +6,8 @@ helicopter as a field of green lights, a sodium-lit avenue swinging across the
 frame, and a second helicopter passing below with its searchlight. Everything
 is generated at runtime with WebGPU. No footage, images or recordings are used.
 
+![A night aerial of a city as a grid of green lights, an orange avenue running to the horizon, and a helicopter below throwing a searchlight beam onto the blocks](docs/screenshot.png)
+
 The first take is the original shot as measured from the film. After it, the
 piece cuts to a new take every 13 to 18 seconds: a different city, a different
 line of flight, the helicopter somewhere else or absent.
