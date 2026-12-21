@@ -1,0 +1,52 @@
+html,
+body {
+  margin: 0;
+  height: 100%;
+  background: #000;
+  overflow: hidden;
+}
+
+body {
+  display: grid;
+  place-items: center;
+}
+
+#gpu-canvas {
+  display: block;
+  grid-area: 1 / 1;
+}
+
+#note {
+  grid-area: 1 / 1;
+  margin: 0;
+  padding: 0 24px;
+  max-width: 40ch;
+  color: #8a8f8c;
+  font:
+    14px/1.5 ui-sans-serif,
+    system-ui,
+    sans-serif;
+  text-align: center;
+}
+
+#hint {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 28px;
+  margin: 0;
+  color: #9aa09d;
+  font:
+    12px/1 ui-sans-serif,
+    system-ui,
+    sans-serif;
+  letter-spacing: 0.08em;
+  text-align: center;
+  text-transform: uppercase;
+  pointer-events: none;
+  transition: opacity 0.8s ease;
+}
+
+#hint.gone {
+  opacity: 0;
+}

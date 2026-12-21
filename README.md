@@ -1,0 +1,108 @@
+# Mercury
+
+A recreation, in the browser, of the night aerial in _Koyaanisqatsi_ (1982)
+that falls between the tracks "Microchip" and "Prophecies": a city seen from a
+helicopter as a field of green lights, a sodium-lit avenue swinging across the
+frame, and a second helicopter passing below with its searchlight. Everything
+is generated at runtime with WebGPU. No footage, images or recordings are used.
+
+The first take is the original shot as measured from the film. After it, the
+piece cuts to a new take every 13 to 18 seconds: a different city, a different
+line of flight, the helicopter somewhere else or absent.
+
+## Running it
+
+You need a browser with WebGPU (current Chrome, Edge or Safari) and a recent
+Node.
+
+```sh
+npm install
+npm run dev
+```
+
+Then open the address Vite prints.
+
+| Script              | What it does                                  |
+| ------------------- | --------------------------------------------- |
+| `npm run dev`       | Start the dev server                          |
+| `npm run build`     | Type-check, then build to `dist/`             |
+| `npm run preview`   | Serve the built version                       |
+| `npm run typecheck` | Type-check only                               |
+| `npm run lint`      | Lint with oxlint (`lint:fix` to apply fixes)  |
+| `npm run fmt`       | Format with oxfmt (`fmt:check` to only check) |
+
+## Controls
+
+| Key or action     | Effect                                                 |
+| ----------------- | ------------------------------------------------------ |
+| Click, or any key | Start the sound (browsers block it until you interact) |
+| Space             | Pause and resume, picture and sound                    |
+| M                 | Mute and unmute                                        |
+| F                 | Fullscreen on and off                                  |
+| H                 | HDR highlights on and off (only on an HDR screen)      |
+
+Options in the address bar:
+
+| Option    | Effect                                                        |
+| --------- | ------------------------------------------------------------- |
+| `?take=3` | Start from a later take (takes are numbered from 0)           |
+| `?t=5.5`  | Hold on one moment, in seconds, of the chosen take. No sound. |
+| `?hdr=0`  | Force HDR highlights off (`?hdr=1` forces them on)            |
+
+Options combine with `&`, for example `?take=2&t=6`.
+
+## What is on screen
+
+- **The city.** Tens of thousands of lights per take: street lamps on main
+  streets that converge on the horizon, neighbourhoods each laid out to their
+  own plan, dark parks and hills, a few districts on a turned grid, far towns
+  on rising ground, masts with red beacons, and a freeway.
+- **Traffic.** Signals along the avenue with queues that form and release.
+  Vehicles travelling away from the camera show tail-lights, vehicles coming
+  toward it show headlights.
+- **The ground.** Roofs and yards that catch light from nearby lamps, laid out
+  around a map of the streets so that nothing is built in the road.
+- **The film.** 24 frames a second, grain, halation, lens softness and colour
+  fringing toward the corners, gate weave, exposure flicker, dust, and a
+  1.85:1 frame.
+- **The sound.** A held organ chord over a pedal note, synthesized from
+  oscillators, whose balance shifts slowly and never repeats.
+
+## How the code is laid out
+
+| File                 | Role                                                                   |
+| -------------------- | ---------------------------------------------------------------------- |
+| `src/main.ts`        | Start-up, the timeline of takes and cuts, keyboard and window handling |
+| `src/shot.ts`        | What a take is: the camera's path and the helicopter's                 |
+| `src/city.ts`        | Generates one take's city: every light, and the map of its streets     |
+| `src/city.worker.ts` | Runs the city generator on a background thread for the next take       |
+| `src/renderer.ts`    | The WebGPU pipelines and the per-frame draw                            |
+| `src/audio.ts`       | The synthesized soundtrack                                             |
+| `src/gpu.ts`         | WebGPU and canvas set-up, including HDR                                |
+| `src/math.ts`        | Small vector and matrix helpers                                        |
+| `src/random.ts`      | Seeded random numbers, so each take is the same on every load          |
+| `src/shaders/`       | WGSL: lamps, ground pools, searchlight beam, bloom, and the film pass  |
+
+Each frame is drawn in three stages. Ground pools, the searchlight beam and
+the lamps are added into a floating-point image. That image is blurred at
+several scales for glare, halation and haze. A final pass applies the lens and
+film look and writes to the screen.
+
+## Changing the look
+
+| To change                                                | Look at                                                  |
+| -------------------------------------------------------- | -------------------------------------------------------- |
+| Exposure, grain, haze, lamp size, HDR peak               | `LOOK` in `src/renderer.ts`                              |
+| The helicopter's lights and beam                         | `HELICOPTER` in `src/renderer.ts`                        |
+| The original shot, and how later takes vary              | `makeTake()` in `src/shot.ts`                            |
+| The searchlight's sweep                                  | `SWEEP_KEYS` in `src/shot.ts`                            |
+| Freeway, turned districts, where the avenue turns orange | `layoutFor()` in `src/city.ts`                           |
+| Hills and where the city ends                            | `terrain()` and `cityEdge()` in `src/city.ts`            |
+| Lens softness toward the corners                         | The `LENS_` constants in `src/shaders/lights.wgsl`       |
+| Bloom, halation, ground brightness, colour               | The constants at the top of `src/shaders/composite.wgsl` |
+| The rooftop pattern                                      | `groundTone()` in `src/shaders/common.wgsl`              |
+| The chord, the pedal note, pitch waver                   | `VOICES`, `PEDAL` and `WOW` in `src/audio.ts`            |
+
+## License
+
+Licensed under the [MIT license](LICENSE).
