@@ -10,6 +10,8 @@ The first take is the original shot as measured from the film. After it, the
 piece cuts to a new take every 13 to 18 seconds: a different city, a different
 line of flight, the helicopter somewhere else or absent.
 
+View it at **https://mercury.severino.dev/** in a browser with WebGPU.
+
 ## Running it
 
 You need a browser with WebGPU (current Chrome, Edge or Safari) and a recent
