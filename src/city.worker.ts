@@ -5,7 +5,12 @@ import type { Take } from "@/take.ts";
 self.addEventListener("message", (event: MessageEvent<Take>) => {
   const city = buildCity(event.data);
   const reply: City = { ...city, instances: city.instances.slice() };
-  const transfer = [reply.instances.buffer, reply.streets.data.buffer, reply.houses.buffer];
+  const transfer = [
+    reply.instances.buffer,
+    reply.streets.data.buffer,
+    reply.houses.buffer,
+    reply.vehicles.buffer,
+  ];
   if (reply.glow) transfer.push(reply.glow.data.buffer, reply.people.buffer);
   postMessage(reply, { transfer });
 });

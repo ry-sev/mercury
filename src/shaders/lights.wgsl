@@ -44,6 +44,7 @@ fn vs(
   @location(1) b: vec4f,
   @location(2) c: vec4f,
   @location(3) d: vec4f,
+  @location(4) e: vec4f,
 ) -> VOut {
   var out: VOut;
   out.pos = vec4f(2.0, 2.0, 2.0, 1.0);
@@ -59,10 +60,10 @@ fn vs(
   }
   let t1 = g.camPos.w;
   let t0 = g.prevCamPos.w;
-  let m1 = drive(t1, d);
-  let m0 = drive(t0, d);
-  let w1 = curved(vec3f(a.x + c.x * m1, a.z, a.y + c.y * m1), g.camPos.xyz);
-  let w0 = curved(vec3f(a.x + c.x * m0, a.z, a.y + c.y * m0), g.prevCamPos.xyz);
+  let s1 = placed(t1, a, c, d, e);
+  let s0 = placed(t0, a, c, d, e);
+  let w1 = curved(vec3f(s1.at.x, a.z, s1.at.y), g.camPos.xyz);
+  let w0 = curved(vec3f(s0.at.x, a.z, s0.at.y), g.prevCamPos.xyz);
   // A mirror shows only what stands in front of it.
   if (dot(g.mirror.xyz, w1) + g.mirror.w <= 0.0) {
     return out;
@@ -123,10 +124,20 @@ fn vs(
   }
   // Standing vehicles: brake lights come up, headlights are half lost on the car ahead.
   level *= 1.0 + d.z * halted(t1, d);
-  // Warning beacons on masts flash: on for about a third of each period.
+  // Warning beacons on masts flash: on for about a third of each period. So do
+  // indicators, for half of it.
   if (d.w > 0.0) {
     let ph = fract(t1 / d.w + a.w);
-    level *= smoothstep(0.0, 0.08, ph) * (1.0 - smoothstep(0.3, 0.4, ph));
+    let on = select(0.3, 0.42, e.y != 0.0);
+    level *= smoothstep(0.0, 0.08, ph) * (1.0 - smoothstep(on, on + 0.1, ph));
+    if (e.y != 0.0) {
+      level *= indicating(s1.done, e);
+    }
+  }
+  // A vehicle that turns shows one end and then the other.
+  if (abs(e.y) > TURN_FROM && b.w == 0.0 && c.w != 0.0) {
+    let toEye = normalize(g.camPos.xyz - w1);
+    level *= smoothstep(-0.75, -0.3, c.w * dot(s1.way, toEye.xz));
   }
 
   let s = g.res.z;

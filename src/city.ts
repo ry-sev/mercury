@@ -1,26 +1,40 @@
 import { type Building, type GlowMap, glowMap, layDowntown, nearestFirst } from "@/downtown.ts";
 import { raiseHouses } from "@/houses.ts";
-import { type Junction, openShops } from "@/shops.ts";
+import { type Junction, PERSON_FLOATS, openShops } from "@/shops.ts";
 import { smoothstep } from "@/math.ts";
 import { mulberry32 } from "@/random.ts";
 import { ASPECT } from "@/shot.ts";
 import { type Take, cameraAt } from "@/take.ts";
 import { CROSSING, type Tower, reflectedIn } from "@/tower.ts";
+import {
+  type Meeting,
+  type Road,
+  type Vehicle,
+  bodies,
+  extraLength,
+  lampsOf,
+  manoeuvre,
+  pickKind,
+  stepAside,
+} from "@/traffic.ts";
 
 /**
- * Every light in the scene is one instance of 16 floats:
+ * Every light in the scene is one instance of 20 floats:
  *   a = x, z, height above sea level, seed
  *   b = r, g, b (scaled by intensity), pool radius in metres (0 = no pool)
  *   c = velocity x, velocity z, clear (1 or more = no roof or tree ever stands in front of it, 2 = no lamp to be seen at all), aux
  *   d = stop time, go time, change in brightness while standing, blink period in seconds (0 = steady)
+ *   e = the path of a vehicle that changes lanes or turns, all 0 for everything else: see placed() in src/shaders/common.wgsl
  * Each is a lamp: a point of light plus a pool on the ground beneath it, which
  * aux scales.
  * A negative seed marks an aircraft light: it does not twinkle, and aux instead
  * scales how widely it spreads in the lens.
  * A moving light travels at its velocity until the stop time, stands, and sets
- * off again at the go time. FREE in both means it never stops.
+ * off again at the go time. FREE in both means it never stops. For a moving
+ * lamp with no pool, aux says which way it faces: 1 ahead, -1 back, 0 all round.
+ * One that blinks is an indicator, and does so only around its manoeuvre.
  */
-export const INSTANCE_FLOATS = 16;
+export const INSTANCE_FLOATS = 20;
 export const FREE = 1e6;
 
 /**
@@ -49,6 +63,8 @@ export interface City {
   glow: GlowMap | null;
   /** The people on the pavements, in the same form as the lights. */
   people: Float32Array<ArrayBuffer>;
+  /** The bodies of the vehicles near enough to have one: see src/traffic.ts. */
+  vehicles: Float32Array<ArrayBuffer>;
   /** Only in the flight: the low buildings near its path. */
   houses: Float32Array<ArrayBuffer>;
 }
@@ -62,6 +78,8 @@ const FAR = 50000;
 
 /** Beyond this distance lights are thinned out and the survivors brightened to match. */
 const THIN_START = 7500;
+/** Beyond this one, vehicles are only ever lamps. */
+const BODY_REACH = 3000;
 
 interface Town {
   cx: number;
@@ -1271,8 +1289,6 @@ export function buildCity(take: Take): City {
   const CAR_SPEED = layout.traffic.speed;
   const STREET_SPEED = CAR_SPEED * layout.traffic.streets;
   const START_WAVE = layout.traffic.startWave;
-  /** Matches the body drawn in src/shaders/cars.wgsl. */
-  const CAR_LENGTH = 4.6;
   /** Signals run a cycle of half green, half red (screen time). */
   const SIGNAL_HALF = 9;
 
@@ -1282,14 +1298,22 @@ export function buildCity(take: Take): City {
   // Which way the camera faces, on the ground, taken at the middle of the take.
   const gaze = cameraAt(take, take.seconds / 2).fwd;
 
+  // Close to, vehicles are of all sorts and some of them turn off, so they are
+  // only noted down at first. Their variety is drawn from numbers of its own.
+  let vehicles: Vehicle[] = [];
+  const wheels = mulberry32(take.seed ^ 0x3a7c);
+
   /**
    * One vehicle. Which lights it shows depends only on which way it is going:
    * everything travelling with the camera's gaze is seen from behind (red
    * tail-lights, which flare when it brakes) and everything coming against it
    * is seen from ahead (headlights and their throw on the road). So every
-   * vehicle in a stream shows the same light.
+   * vehicle in a stream shows the same light. (x, z) is its front. Returns how
+   * much longer it is than a car.
    */
+  const receding = (vx: number, vz: number): boolean => vx * gaze[0] + vz * gaze[2] > 0;
   function car(
+    road: Road,
     x: number,
     z: number,
     vx: number,
@@ -1297,40 +1321,60 @@ export function buildCity(take: Take): City {
     stopAt = FREE,
     goAt = FREE,
     dim = 1,
-  ): void {
-    const receding = vx * gaze[0] + vz * gaze[2] > 0;
+    meets: Meeting | null = null,
+  ): number {
     if (layout.traffic.close) {
-      // Two lamps, a car's width apart, at whichever end faces the camera, or at
-      // both from above. (x, z) is the front of the car, so that is what stops at the line.
-      const run = Math.hypot(vx, vz);
-      const ux = vx / run;
-      const uz = vz / run;
-      const { overhead } = layout.traffic;
-      const head = (0.4 + 0.4 * rng()) * dim;
-      const tail = (0.3 + 0.15 * rng()) * dim;
-      for (const half of [-0.75, 0.75]) {
-        const lx = x - uz * half;
-        const lz = z + ux * half;
-        // One lamp of the car also carries its body: see src/shaders/cars.wgsl.
-        const body = half < 0 ? 1.25 : 1;
-        if (receding || overhead) {
-          const bx = lx - ux * CAR_LENGTH;
-          const bz = lz - uz * CAR_LENGTH;
-          push(bx, bz, 0.9, RED, tail, 0, vx, vz, receding ? body : 1, 1, stopAt, goAt, 1.8);
-        }
-        if (!receding || overhead)
-          push(lx, lz, 0.7, HEADLIGHT, head, 0, vx, vz, receding ? 1 : body, 0, stopAt, goAt, -0.4);
-      }
-      // The road ahead, lit by the pair of them, which shows even when the lamps
-      // themselves face away. A `clear` of 2 is light with no lamp to be seen.
-      const onRoad = receding && !overhead ? 4.4 : 6;
-      push(x, z, 0.7, HEADLIGHT, head, 4, vx, vz, 2, onRoad, stopAt, goAt, -0.4);
-    } else if (receding) {
+      const kind = pickKind(road, wheels);
+      vehicles.push({ kind, x, z, vx, vz, stopAt, goAt, dim, meets, path: null });
+      return extraLength(kind);
+    }
+    if (receding(vx, vz)) {
       push(x, z, 1, RED, (0.32 + 0.2 * rng()) * dim, 0, vx, vz, 1, 1, stopAt, goAt, 1.5);
     } else {
       // Standing nose to tail, most of a car's beam is lost on the one in front.
       const gain = (0.55 + 0.75 * rng()) * dim;
       push(x, z, 1, HEADLIGHT, gain, 6, vx, vz, 1, 2.2, stopAt, goAt, -0.5);
+    }
+    return 0;
+  }
+
+  /** Light the vehicles noted down, once it is settled where each of them goes. */
+  function lightVehicles(): void {
+    const { overhead, streams, ease } = layout.traffic;
+    if (!streams)
+      vehicles = manoeuvre(
+        vehicles,
+        take.seconds,
+        ease,
+        (x, z) => Math.abs(x) < 900 && z < 900 && z > -2400,
+        wheels,
+      );
+    for (const v of vehicles) {
+      // An indicator's lamps blink together, so all of a vehicle's share a number.
+      const own = wheels();
+      for (const l of lampsOf(v, receding(v.vx, v.vz), overhead, wheels)) {
+        const before = count;
+        push(
+          l.x,
+          l.z,
+          l.height,
+          l.rgb,
+          l.gain,
+          l.pool,
+          v.vx,
+          v.vz,
+          l.clear,
+          l.aux,
+          v.stopAt,
+          v.goAt,
+          l.brake,
+          l.blink,
+        );
+        if (count === before) continue;
+        const o = before * INSTANCE_FLOATS;
+        if (l.blink > 0) data[o + 3] = own;
+        data.set(l.path, o + 16);
+      }
     }
   }
 
@@ -1350,8 +1394,12 @@ export function buildCity(take: Take): City {
     redAtStart: boolean,
     change: number,
     dim: number,
+    open: boolean,
   ): void {
+    const onAvenue = ux === 0;
     for (const side of lanes) {
+      const road: Road = !onAvenue ? "crossing" : side > 6 ? "kerb" : "middle";
+      const meets = (toLine: number): Meeting => ({ toLine, onAvenue, lane: side, open });
       const speed = CAR_SPEED * (0.88 + 0.24 * rng());
       const vx = ux * speed;
       const vz = uz * speed;
@@ -1365,35 +1413,46 @@ export function buildCity(take: Take): City {
       // Most queues are a few cars; now and then a long one.
       const length = (): number => 1 + Math.floor(9 * rng() ** 2);
       let back = 2 * rng();
+      // Whatever a long vehicle takes up beyond a car's length, on top of the gap behind it.
+      let extra = 0;
       if (redAtStart) {
         const waiting = length();
         let k = 0;
-        for (; k < waiting; k++, back += gap()) {
+        for (; k < waiting; k++, back += gap() + extra) {
           const [x, z] = at(back);
-          car(x, z, vx, vz, -100, change + 0.5 + k * START_WAVE + 0.15 * rng(), dim);
+          const go = change + 0.5 + k * START_WAVE + 0.15 * rng();
+          extra = car(road, x, z, vx, vz, -100, go, dim, meets(back));
         }
         // Latecomers that roll up and join the back of the queue before it moves.
         let arrive = 0.8 + 2 * rng();
         for (
           const last = k + 3;
           arrive < change - 0.5 && k < last;
-          k++, back += gap(), arrive += 0.9 + 1.6 * rng()
+          k++, back += gap() + extra, arrive += 0.9 + 1.6 * rng()
         ) {
-          const [x, z] = at(back + speed * (arrive + since(-arrive)));
-          car(x, z, vx, vz, arrive, change + 0.5 + k * START_WAVE, dim);
+          const off = back + speed * (arrive + since(-arrive));
+          const [x, z] = at(off);
+          const go = change + 0.5 + k * START_WAVE;
+          extra = car(road, x, z, vx, vz, arrive, go, dim, meets(off));
         }
       } else {
         // The platoon that makes the light.
-        for (let pass = 0.2 + rng(); pass < change - 0.4; pass += 0.25 + 0.9 * rng() ** 2) {
+        for (
+          let pass = 0.2 + rng();
+          pass < change - 0.4;
+          pass += 0.25 + 0.9 * rng() ** 2 + extra / speed
+        ) {
           const [x, z] = at(speed * pass);
-          car(x, z, vx, vz, FREE, FREE, dim);
+          extra = car(road, x, z, vx, vz, FREE, FREE, dim, meets(speed * pass));
         }
         // And the ones that do not.
         const caught = length();
         let arrive = change + 0.4;
-        for (let k = 0; k < caught; k++, back += gap(), arrive += 0.35 + 0.6 * rng()) {
-          const [x, z] = at(back + speed * (arrive + since(-arrive)));
-          car(x, z, vx, vz, arrive, change + SIGNAL_HALF + 0.5 + k * START_WAVE, dim);
+        for (let k = 0; k < caught; k++, back += gap() + extra, arrive += 0.35 + 0.6 * rng()) {
+          const off = back + speed * (arrive + since(-arrive));
+          const [x, z] = at(off);
+          const go = change + SIGNAL_HALF + 0.5 + k * START_WAVE;
+          extra = car(road, x, z, vx, vz, arrive, go, dim, meets(off));
         }
       }
     }
@@ -1432,11 +1491,11 @@ export function buildCity(take: Take): City {
     if (layout.traffic.streams) continue;
     if (layout.traffic.close) signals(z, avenueRed, change);
     // Northbound traffic stops on the near side of the junction, southbound on the far side.
-    approach(0, z + 16, 0, -1, [4, 7.5], avenueRed, change, 1);
-    approach(0, z - 16, 0, 1, [4, 7.5], avenueRed, change, 1);
+    approach(0, z + 16, 0, -1, [4, 7.5], avenueRed, change, 1, cls >= 2);
+    approach(0, z - 16, 0, 1, [4, 7.5], avenueRed, change, 1, cls >= 2);
     if (cls >= 2) {
-      approach(-24, z, 1, 0, [5.5], !avenueRed, change, 0.6);
-      approach(24, z, -1, 0, [5.5], !avenueRed, change, 0.6);
+      approach(-24, z, 1, 0, [5.5], !avenueRed, change, 0.6, true);
+      approach(24, z, -1, 0, [5.5], !avenueRed, change, 0.6, true);
     }
   }
 
@@ -1451,7 +1510,11 @@ export function buildCity(take: Take): City {
       for (let z = from; z > to;) {
         const bunch = vnoise(z / 260, lane, 91);
         z -= 7 + 24 * rng() + 90 * smoothstep(0.6, 0.3, bunch) * rng();
-        car(lane + (rng() - 0.5), z, 0, north ? -speed : speed);
+        const road = Math.abs(lane) > 6 ? "kerb" : "middle";
+        const extra = car(road, lane + (rng() - 0.5), z, 0, north ? -speed : speed);
+        // A long one going north would reach back into the one before it.
+        if (north) vehicles.at(-1)!.z -= extra;
+        z -= extra;
       }
     }
   }
@@ -1464,7 +1527,7 @@ export function buildCity(take: Take): City {
         const speed = STREET_SPEED * (0.8 + 0.4 * rng()) * (away ? -1 : 1);
         const cars = 2 + Math.floor(rng() * 7);
         for (let k = 0; k < cars; k++)
-          car(x0 + lane, z - k * (10 + 14 * rng()), 0, speed, FREE, FREE, 0.8);
+          car("street", x0 + lane, z - k * (10 + 14 * rng()), 0, speed, FREE, FREE, 0.8);
       }
     }
   }
@@ -1476,7 +1539,7 @@ export function buildCity(take: Take): City {
         const speed = STREET_SPEED * (0.8 + 0.4 * rng()) * (lane > 0 ? 1 : -1);
         const cars = 2 + Math.floor(rng() * 5);
         for (let k = 0; k < cars; k++)
-          car(x - k * (10 + 14 * rng()), z0 + lane, speed, 0, FREE, FREE, 0.5);
+          car("street", x - k * (10 + 14 * rng()), z0 + lane, speed, 0, FREE, FREE, 0.5);
       }
     }
   }
@@ -1510,7 +1573,7 @@ export function buildCity(take: Take): City {
         // Lanes sit to the right of travel.
         const x = s * fx - fz * lane;
         const z = freeway.z + s * fz + fx * lane;
-        car(x, z, fx * speed, fz * speed, FREE, FREE, 0.85);
+        s += car("freeway", x, z, fx * speed, fz * speed, FREE, FREE, 0.85);
       }
     }
     // Interchanges: a knot of tall sodium masts wherever a main street passes under.
@@ -1537,6 +1600,8 @@ export function buildCity(take: Take): City {
     }
   }
 
+  if (vehicles.length > 0) lightVehicles();
+
   // --- Buildings tall enough to stand in front of the city, and the lights on their roofs.
   let buildings: Building[] = [];
   let glow: GlowMap | null = null;
@@ -1555,7 +1620,7 @@ export function buildCity(take: Take): City {
       return i >= 0 && j >= 0 && i < mapW && j < mapH && paved[j * mapW + i] !== 0;
     });
     buildings = nearestFirst(take, [...buildings, ...street.parts]);
-    people = street.people;
+    people = stepAside(street.people, PERSON_FLOATS, vehicles, take.seconds, layout.traffic.ease);
     // Light with no lamp to be seen, as ahead of a car. Its stop time is when the shop shuts.
     for (const s of street.spills)
       push(s.x, s.z, 0, s.rgb, s.gain, s.radius, 0, 0, 2, 1.1, s.closes, FREE);
@@ -1604,7 +1669,20 @@ export function buildCity(take: Take): City {
     take.piece === "flight"
       ? raiseHouses(instances, count, INSTANCE_FLOATS, streets, -(layout.travel + 2000), nearest)
       : new Float32Array(0);
-  return { instances, count, streets, buildings, glow, people, houses };
+  const within = vehicles.filter((v) => {
+    const d = nearest(v.x, v.z);
+    return d >= 0 && d < BODY_REACH;
+  });
+  return {
+    instances,
+    count,
+    streets,
+    buildings,
+    glow,
+    people,
+    vehicles: bodies(within, wheels),
+    houses,
+  };
 }
 
 /** Drop the standing lamps that a building has been put on top of. Returns how many lights are left. */

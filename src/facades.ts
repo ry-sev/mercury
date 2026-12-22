@@ -1,17 +1,20 @@
 import type { City } from "@/city.ts";
 import { FACADE, packBuildings } from "@/downtown.ts";
 import { PERSON_FLOATS } from "@/shops.ts";
-import carsSrc from "@/shaders/cars.wgsl?raw";
 import commonSrc from "@/shaders/common.wgsl?raw";
 import facadeSrc from "@/shaders/facade.wgsl?raw";
 import lensSrc from "@/shaders/lens.wgsl?raw";
 import peopleSrc from "@/shaders/people.wgsl?raw";
 import shrinkSrc from "@/shaders/shrink.wgsl?raw";
+import vehiclesSrc from "@/shaders/vehicles.wgsl?raw";
+import { BODY_FLOATS, KIND } from "@/traffic.ts";
 
 const HDR: GPUTextureFormat = "rgba16float";
 const DEPTH: GPUTextureFormat = "depth32float";
 /** Five faces of a box (nobody sees the bottom), two triangles each. */
 const BOX_VERTICES = 30;
+/** A van, a truck and a bus are each two boxes. */
+const SOLID_VERTICES = 2 * BOX_VERTICES;
 /** Reduced copies kept of each layer, to blur from when it is out of focus. */
 const COPIES = 5;
 
@@ -37,6 +40,7 @@ export class Facades {
   private readonly lensPipeline: GPURenderPipeline;
   private readonly layPipeline: GPURenderPipeline;
   private readonly shrinkPipeline: GPURenderPipeline;
+  private readonly solidsPipeline: GPURenderPipeline;
   private readonly carsPipeline: GPURenderPipeline;
   private readonly peoplePipeline: GPURenderPipeline;
   private readonly inputLayout: GPUBindGroupLayout;
@@ -51,6 +55,10 @@ export class Facades {
   private tanks = 0;
   private people: GPUBuffer | null = null;
   private crowd = 0;
+  private vehicles: GPUBuffer | null = null;
+  /** Vehicles drawn as solid boxes, which come first in the list, and the cars after them. */
+  private solids = 0;
+  private cars = 0;
   private glow: GPUTexture | null = null;
 
   private width = 0;
@@ -69,6 +77,7 @@ export class Facades {
     device: GPUDevice,
     globalsLayout: GPUBindGroupLayout,
     instanceLayout: GPUVertexBufferLayout,
+    vehicleLayout: GPUVertexBufferLayout,
     additive: GPUBlendState,
   ) {
     this.device = device;
@@ -93,20 +102,28 @@ export class Facades {
     const module = (label: string, code: string): GPUShaderModule =>
       device.createShaderModule({ label, code });
     const facade = module("facade", `${commonSrc}\n${facadeSrc}`);
-    const boxPipeline = (label: string, entryPoint: string): GPURenderPipeline =>
+    const vehicles = module("vehicles", `${commonSrc}\n${vehiclesSrc}`);
+    const boxPipeline = (
+      label: string,
+      made: GPUShaderModule,
+      start: string,
+      entryPoint: string,
+      layout: GPUVertexBufferLayout,
+    ): GPURenderPipeline =>
       device.createRenderPipeline({
         label,
         layout: device.createPipelineLayout({
           bindGroupLayouts: [globalsLayout, this.inputLayout],
         }),
-        vertex: { module: facade, entryPoint: "vs", buffers: [instanceLayout] },
-        fragment: { module: facade, entryPoint, targets: [{ format: HDR }, { format: HDR }] },
+        vertex: { module: made, entryPoint: start, buffers: [layout] },
+        fragment: { module: made, entryPoint, targets: [{ format: HDR }, { format: HDR }] },
         primitive: { topology: "triangle-list" },
         depthStencil: { format: DEPTH, depthWriteEnabled: true, depthCompare: "less" },
       });
-    this.boxPipeline = boxPipeline("facade", "fs");
+    this.boxPipeline = boxPipeline("facade", facade, "vs", "fs", instanceLayout);
     // On its own because it leaves holes, which would stop the GPU skipping hidden walls.
-    this.tankPipeline = boxPipeline("tanks", "tank");
+    this.tankPipeline = boxPipeline("tanks", facade, "vs", "tank", instanceLayout);
+    this.solidsPipeline = boxPipeline("vehicles", vehicles, "solidVs", "solidFs", vehicleLayout);
 
     const lens = module("lens", `${commonSrc}\n${lensSrc}`);
     const lensLayout = device.createPipelineLayout({
@@ -126,14 +143,17 @@ export class Facades {
     });
 
     const over: GPUBlendComponent = { srcFactor: "one", dstFactor: "one-minus-src-alpha" };
-    const solidPipeline = (label: string, code: string): GPURenderPipeline => {
-      const made = module(label, `${commonSrc}\n${code}`);
-      return device.createRenderPipeline({
+    const flatPipeline = (
+      label: string,
+      made: GPUShaderModule,
+      layout: GPUVertexBufferLayout,
+    ): GPURenderPipeline =>
+      device.createRenderPipeline({
         label,
         layout: device.createPipelineLayout({
           bindGroupLayouts: [globalsLayout, this.inputLayout],
         }),
-        vertex: { module: made, entryPoint: "vs", buffers: [instanceLayout] },
+        vertex: { module: made, entryPoint: "vs", buffers: [layout] },
         fragment: {
           module: made,
           entryPoint: "fs",
@@ -142,9 +162,12 @@ export class Facades {
         },
         primitive: { topology: "triangle-strip" },
       });
-    };
-    this.carsPipeline = solidPipeline("cars", carsSrc);
-    this.peoplePipeline = solidPipeline("people", peopleSrc);
+    this.carsPipeline = flatPipeline("cars", vehicles, vehicleLayout);
+    this.peoplePipeline = flatPipeline(
+      "people",
+      module("people", `${commonSrc}\n${peopleSrc}`),
+      instanceLayout,
+    );
 
     const shrink = module("shrink", shrinkSrc);
     this.shrinkPipeline = device.createRenderPipeline({
@@ -172,6 +195,14 @@ export class Facades {
     this.people?.destroy();
     this.people = null;
     this.crowd = city.people.length / PERSON_FLOATS;
+    this.vehicles?.destroy();
+    this.vehicles = null;
+    this.solids = 0;
+    this.cars = 0;
+    for (let o = 0; o < city.vehicles.length; o += BODY_FLOATS) {
+      if (city.vehicles[o + 2]! >= KIND.van) this.solids++;
+      else this.cars++;
+    }
     this.count = city.buildings.length;
     this.tanks = city.buildings.filter((b) => b.facade === FACADE.tank).length;
     if (!city.glow || this.count === 0) return;
@@ -190,6 +221,15 @@ export class Facades {
         usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST,
       });
       device.queue.writeBuffer(this.people, 0, city.people);
+    }
+
+    if (city.vehicles.length > 0) {
+      this.vehicles = device.createBuffer({
+        label: "vehicles",
+        size: city.vehicles.byteLength,
+        usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST,
+      });
+      device.queue.writeBuffer(this.vehicles, 0, city.vehicles);
     }
 
     const { data, width, height } = city.glow;
@@ -327,6 +367,11 @@ export class Facades {
       boxes.setPipeline(this.tankPipeline);
       boxes.draw(BOX_VERTICES, tanks, 0, count - tanks);
     }
+    if (this.vehicles && this.solids > 0) {
+      boxes.setPipeline(this.solidsPipeline);
+      boxes.setVertexBuffer(0, this.vehicles);
+      boxes.draw(SOLID_VERTICES, this.solids);
+    }
     boxes.end();
 
     if (defocus) {
@@ -350,15 +395,18 @@ export class Facades {
   }
 
   /**
-   * Add the bodies of nearby cars, then the buildings' light, then the people in front of them.
-   * Expects the shared bind group and the city's lights to be set already.
+   * Add the light of the buildings and the larger vehicles, then the cars and people in front of them.
+   * Expects the shared bind group to be set already.
    */
-  lay(scene: GPURenderPassEncoder, lights: number): void {
+  lay(scene: GPURenderPassEncoder): void {
     scene.setBindGroup(1, this.inputGroup);
-    scene.setPipeline(this.carsPipeline);
-    scene.draw(4, lights);
     scene.setPipeline(this.layPipeline);
     scene.draw(3);
+    if (this.vehicles && this.cars > 0) {
+      scene.setPipeline(this.carsPipeline);
+      scene.setVertexBuffer(0, this.vehicles);
+      scene.draw(4, this.cars, 0, this.solids);
+    }
     if (this.people) {
       scene.setPipeline(this.peoplePipeline);
       scene.setVertexBuffer(0, this.people);

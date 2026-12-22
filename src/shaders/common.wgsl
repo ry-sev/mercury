@@ -61,6 +61,78 @@ fn halted(t: f32, d: vec4f) -> f32 {
   return 0.5 * (a / sqrt(a * a + g.scene.y) - b / sqrt(b * b + g.scene.y));
 }
 
+// How a vehicle changes lanes or turns. Matches placed() in src/traffic.ts.
+const TURN_FROM = 4.5;     // an amount up to this is metres across, beyond it the radius of a turn
+const SHIFT_LENGTH = 55.0; // metres of road it takes to change lanes
+const SLOW = 0.4;          // speed through a turn, of its ordinary speed
+const SLOW_BEFORE = 10.0;
+const SLOW_AFTER = 4.0;
+
+struct Placed {
+  at: vec2f,
+  way: vec2f,  // heading (zero for something that never moves)
+  done: f32,   // metres the front is past the start of its manoeuvre
+};
+
+fn softly(x: f32) -> f32 {
+  return 0.5 * (x + sqrt(x * x + 9.0));
+}
+
+/// Where something is at time t: part of a vehicle, or anything else. `a`, `c`
+/// and `d` are its instance's, and so is `e`: where along the road the vehicle's
+/// front begins its manoeuvre, how far that takes it (to the right if positive),
+/// and how far this part of it is to the right of its middle and behind its front.
+/// Each part follows the front along the same line, as a train does.
+fn placed(t: f32, a: vec4f, c: vec4f, d: vec4f, e: vec4f) -> Placed {
+  let m = drive(t, d);
+  var p: Placed;
+  p.at = vec2f(a.x + c.x * m, a.y + c.y * m);
+  p.way = c.xy;
+  p.done = -1e6;
+  let speed = length(c.xy);
+  if (speed == 0.0) {
+    return p;
+  }
+  let way = c.xy / speed;
+  p.way = way;
+  if (e.y == 0.0) {
+    return p;
+  }
+  let right = vec2f(-way.y, way.x);
+  var run = speed * m;
+  if (abs(e.y) < TURN_FROM) {
+    p.done = run - e.x;
+    let q = clamp((p.done - e.w) / SHIFT_LENGTH, 0.0, 1.0);
+    p.at += right * (e.y * q * q * (3.0 - 2.0 * q));
+    p.way = normalize(way + right * (6.0 * q * (1.0 - q) * e.y / SHIFT_LENGTH));
+    return p;
+  }
+  let radius = abs(e.y);
+  let hand = sign(e.y);
+  let arc = radius * 1.5708;
+  let from_ = e.x - SLOW_BEFORE;
+  let to = from_ + (SLOW_BEFORE + arc + SLOW_AFTER) / SLOW;
+  run -= (1.0 - SLOW) * (softly(run - from_) - softly(run - to));
+  p.done = run - e.x;
+  let u = p.done - e.w;
+  if (u <= 0.0) {
+    p.at = a.xy + way * run;
+    return p;
+  }
+  let turned = min(u / radius, 1.5708);
+  p.way = way * cos(turned) + right * (hand * sin(turned));
+  let pivot = a.xy + way * (e.w + e.x) + right * (e.y - e.z);
+  let out = radius - hand * e.z;
+  p.at = pivot + (way * sin(turned) - right * (hand * cos(turned))) * out + p.way * max(u - arc, 0.0);
+  return p;
+}
+
+/// 1 while a vehicle's indicators are going: from well before its manoeuvre until it is done.
+fn indicating(done: f32, e: vec4f) -> f32 {
+  let end = select(abs(e.y) * 1.5708, SHIFT_LENGTH * 0.8, abs(e.y) < TURN_FROM);
+  return step(-75.0, done) * step(done, end);
+}
+
 /// Radius, in pixels, of the disc that a point at this distance spreads into on
 /// the film. Negative beyond the focus, where the image forms the other way up.
 fn blurAt(dist: f32) -> f32 {

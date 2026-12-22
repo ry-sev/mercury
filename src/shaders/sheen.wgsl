@@ -27,6 +27,7 @@ fn vs(
   @location(1) b: vec4f,
   @location(2) c: vec4f,
   @location(3) d: vec4f,
+  @location(4) e: vec4f,
 ) -> VOut {
   var out: VOut;
   out.pos = vec4f(2.0, 2.0, 2.0, 1.0);
@@ -39,8 +40,8 @@ fn vs(
   }
   let t = g.camPos.w;
   let cam = g.camPos.xyz;
-  let m = drive(t, d);
-  let lamp = vec3f(a.x + c.x * m, a.z, a.y + c.y * m);
+  let place = placed(t, a, c, d, e).at;
+  let lamp = vec3f(place.x, a.z, place.y);
   let away = lamp.xz - cam.xz;
   let flat_ = length(away);
   if (flat_ > SHEEN_FAR || dot(lamp - cam, g.camFwd.xyz) < 40.0) {

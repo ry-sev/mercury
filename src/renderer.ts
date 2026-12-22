@@ -232,8 +232,9 @@ export class Renderer {
       entries: [samplerEntry, textureEntry(1), textureEntry(2), textureEntry(3), textureEntry(4)],
     });
 
-    const instanceLayout: GPUVertexBufferLayout = {
-      arrayStride: INSTANCE_BYTES,
+    /** Things that stand still, and people: four numbers fewer than a light, which can turn corners. */
+    const boxLayout: GPUVertexBufferLayout = {
+      arrayStride: 64,
       stepMode: "instance",
       attributes: [
         { shaderLocation: 0, offset: 0, format: "float32x4" },
@@ -241,6 +242,11 @@ export class Renderer {
         { shaderLocation: 2, offset: 32, format: "float32x4" },
         { shaderLocation: 3, offset: 48, format: "float32x4" },
       ],
+    };
+    const instanceLayout: GPUVertexBufferLayout = {
+      arrayStride: INSTANCE_BYTES,
+      stepMode: "instance",
+      attributes: [...boxLayout.attributes, { shaderLocation: 4, offset: 64, format: "float32x4" }],
     };
 
     const scenePipeline = (
@@ -261,8 +267,8 @@ export class Renderer {
     this.poolsPipeline = scenePipeline("pools", poolsSrc, true);
     this.beamPipeline = scenePipeline("beam", beamSrc, false);
     this.sheenPipeline = scenePipeline("sheen", sheenSrc, true);
-    this.facades = new Facades(device, globalsLayout, instanceLayout, ADDITIVE);
-    this.houses = new HousesPass(device, globalsLayout, instanceLayout, ADDITIVE);
+    this.facades = new Facades(device, globalsLayout, boxLayout, instanceLayout, ADDITIVE);
+    this.houses = new HousesPass(device, globalsLayout, boxLayout, ADDITIVE);
 
     const postModule = device.createShaderModule({ label: "post", code: postSrc });
     this.downPipeline = device.createRenderPipeline({
@@ -610,7 +616,7 @@ export class Renderer {
       scene.setPipeline(this.sheenPipeline);
       scene.setVertexBuffer(0, this.cityBuffer);
       scene.draw(4, this.cityCount);
-      this.facades.lay(scene, this.cityCount);
+      this.facades.lay(scene);
     }
     if (this.houses.any) this.houses.lay(scene);
     scene.setPipeline(this.lightsPipeline);

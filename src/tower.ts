@@ -7,7 +7,7 @@ const FRONTAGE = 24;
 /** Where the first main street crosses the avenue in every city (see city.ts). The tower stands on this corner. */
 export const CROSSING = -340;
 
-/** The five set-ups of docs/tower-foreground.md. */
+/** The five set-ups, which play in this order. */
 export type SetUp = "locked" | "drift" | "rack" | "down" | "lapse";
 const ORDER: readonly SetUp[] = ["locked", "drift", "rack", "down", "lapse"];
 

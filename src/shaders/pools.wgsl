@@ -21,6 +21,7 @@ fn vs(
   @location(1) b: vec4f,
   @location(2) c: vec4f,
   @location(3) d: vec4f,
+  @location(4) e: vec4f,
 ) -> VOut {
   var out: VOut;
   out.pos = vec4f(2.0, 2.0, 2.0, 1.0);
@@ -38,12 +39,12 @@ fn vs(
   }
   let t = g.camPos.w;
   let cam = g.camPos.xyz;
-  let m = drive(t, d);
+  let spot = placed(t, a, c, d, e);
   var way = vec2f(0.0);
-  var ctr = vec3f(a.x + c.x * m, 0.0, a.y + c.y * m);
+  var ctr = vec3f(spot.at.x, 0.0, spot.at.y);
   if (g.scene.z > 0.0 && dot(c.xy, c.xy) > 0.0) {
     // Close to, headlights can be seen to land on the road ahead of the car.
-    way = normalize(c.xy);
+    way = spot.way;
     ctr = vec3f(ctr.x + way.x * g.scene.z, 0.0, ctr.z + way.y * g.scene.z);
   }
   let beam = dot(way, way) > 0.0;
