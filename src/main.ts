@@ -6,7 +6,7 @@ import { Renderer } from "@/renderer.ts";
 import { ASPECT, FPS } from "@/shot.ts";
 import { type Piece, type Take, makeTake } from "@/take.ts";
 
-// Which piece this page shows: Mercury, or the tower that goes with it (tower.html).
+// Which piece this page shows: the flight (flight.html) or the tower (tower.html).
 const piece: Piece = document.documentElement.dataset.piece === "tower" ? "tower" : "flight";
 const touchScreen = window.matchMedia("(pointer: coarse)").matches;
 
@@ -201,6 +201,11 @@ document.addEventListener("visibilitychange", syncSound);
 
 window.addEventListener("keydown", (event) => {
   if (event.metaKey || event.ctrlKey || event.altKey) return;
+  if (event.code === "Escape") {
+    // In fullscreen the browser keeps this key for leaving it.
+    if (!document.fullscreenElement) location.href = "/";
+    return;
+  }
   startSound();
   if (event.code === "Space") {
     togglePause();

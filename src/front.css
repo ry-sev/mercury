@@ -1,0 +1,151 @@
+@import "@fontsource-variable/antonio/wght.css";
+
+/* The front page: a still from each piece, side by side, as two doors. */
+
+:root {
+  --paper: #e9e4da;
+  --mercury: #8ff0da;
+  --sodium: #ffa53d;
+  --edge: clamp(20px, 3vw, 48px);
+}
+
+html,
+body {
+  margin: 0;
+  height: 100%;
+  background: #000;
+  color: var(--paper);
+  font-family: "Antonio Variable", "Arial Narrow", sans-serif;
+  text-transform: uppercase;
+}
+
+h1,
+h2,
+p {
+  margin: 0;
+  font-weight: 400;
+}
+
+h1 {
+  position: fixed;
+  z-index: 1;
+  top: calc(var(--edge) + env(safe-area-inset-top));
+  left: 0;
+  right: 0;
+  font-size: clamp(16px, 1.6vw, 26px);
+  line-height: 1;
+  letter-spacing: 0.6em;
+  /* The last letter's space would push the word off centre. */
+  text-indent: 0.6em;
+  text-align: center;
+  pointer-events: none;
+}
+
+main {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 2px;
+  height: 100vh;
+  height: 100dvh;
+}
+
+a {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  gap: 0.9em;
+  overflow: hidden;
+  padding: var(--edge);
+  padding-bottom: calc(var(--edge) + env(safe-area-inset-bottom));
+  color: inherit;
+  font-size: clamp(13px, 1.05vw, 17px);
+  letter-spacing: 0.14em;
+  text-decoration: none;
+}
+
+.overflight {
+  --lamp: var(--mercury);
+  --look: 47%;
+}
+
+.tower {
+  --lamp: var(--sodium);
+  --look: 57%;
+}
+
+img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: var(--look) 50%;
+  filter: brightness(0.85);
+  transition: filter 0.7s ease;
+}
+
+/* Darkens the foot of the picture, so the title reads over whatever is there. */
+a::after {
+  content: "";
+  position: absolute;
+  inset: 45% 0 0;
+  background: linear-gradient(transparent, rgb(0 0 0 / 0.8));
+}
+
+h2,
+p {
+  position: relative;
+  z-index: 1;
+}
+
+h2 {
+  /* The first letter lines up with the words below it. */
+  margin-left: -0.045em;
+  font-size: clamp(52px, min(8.6vw, 24vh), 170px);
+  font-weight: 600;
+  line-height: 1;
+  letter-spacing: -0.01em;
+  transition: color 0.7s ease;
+}
+
+a:hover img,
+a:focus-visible img {
+  filter: brightness(1.4);
+}
+
+a:hover h2,
+a:focus-visible h2 {
+  color: var(--lamp);
+}
+
+a:focus-visible {
+  outline: 2px solid var(--lamp);
+  outline-offset: -2px;
+}
+
+/* Nothing to hover with, so neither is held back. */
+@media (hover: none) {
+  img {
+    filter: none;
+  }
+}
+
+/* Taller than wide: one above the other. */
+@media (max-aspect-ratio: 1) {
+  main {
+    grid-template-columns: none;
+    grid-template-rows: 1fr 1fr;
+  }
+
+  h2 {
+    font-size: clamp(52px, min(17vw, 13vh), 150px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  img,
+  h2 {
+    transition: none;
+  }
+}

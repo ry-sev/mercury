@@ -4,14 +4,31 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <meta name="color-scheme" content="dark" />
+    <meta
+      name="description"
+      content="A city at night, made of light. Two pieces for the browser, after Koyaanisqatsi."
+    />
     <title>Mercury</title>
+    <script>
+      // The flight used to live here, so links to one of its moments still find it.
+      if (/[?&](take|t|hdr)=/.test(location.search)) location.replace("/flight" + location.search);
+    </script>
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
-    <link rel="stylesheet" href="/src/style.css" />
+    <link rel="stylesheet" href="/src/front.css" />
   </head>
   <body>
-    <canvas id="gpu-canvas"></canvas>
-    <p id="note" hidden></p>
-    <p id="hint" hidden>Click for sound</p>
-    <script type="module" src="/src/main.ts"></script>
+    <h1>Mercury</h1>
+    <main>
+      <a class="overflight" href="/flight">
+        <img src="/src/stills/overflight.webp" alt="" width="2220" height="1200" />
+        <h2>Overflight</h2>
+        <p>The city from a helicopter</p>
+      </a>
+      <a class="tower" href="/tower">
+        <img src="/src/stills/tower.webp" alt="" width="2220" height="1200" />
+        <h2>The Tower</h2>
+        <p>The city from the 30th floor</p>
+      </a>
+    </main>
   </body>
 </html>

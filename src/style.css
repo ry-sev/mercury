@@ -1,3 +1,5 @@
+@import "@fontsource-variable/antonio/wght.css";
+
 html,
 body {
   margin: 0;
@@ -30,8 +32,8 @@ body {
   max-width: 40ch;
   color: #8a8f8c;
   font:
-    14px/1.5 ui-sans-serif,
-    system-ui,
+    16px/1.5 "Antonio Variable",
+    "Arial Narrow",
     sans-serif;
   text-align: center;
 }
@@ -44,10 +46,10 @@ body {
   margin: 0;
   color: #9aa09d;
   font:
-    12px/1 ui-sans-serif,
-    system-ui,
+    13px/1 "Antonio Variable",
+    "Arial Narrow",
     sans-serif;
-  letter-spacing: 0.08em;
+  letter-spacing: 0.14em;
   text-align: center;
   text-transform: uppercase;
   pointer-events: none;

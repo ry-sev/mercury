@@ -16,6 +16,7 @@
     "deploy": "npm run build && wrangler deploy"
   },
   "devDependencies": {
+    "@fontsource-variable/antonio": "^5.3.1",
     "@types/node": "^26.6.12",
     "@webgpu/types": "^0.1.74",
     "oxfmt": "^0.83.0",

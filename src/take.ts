@@ -2,7 +2,7 @@ import { type Camera, type FlightTake, flightCameraAt, makeFlightTake } from "@/
 import { type TowerTake, makeTowerTake, towerCameraAt } from "@/tower.ts";
 
 /**
- * The two pieces share one engine. "flight" is Mercury itself, seen from the
+ * The two pieces share one engine. "flight" is Overflight, seen from the
  * helicopter; "tower" is its companion, seen from beside an office tower.
  * A take says which it belongs to, and is plain data, so it can be handed to
  * the background thread that builds its city.
