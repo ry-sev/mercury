@@ -11,6 +11,11 @@ const SKIRT_ENERGY = 0.3;
 const LENS_RADIAL = 0.35;
 const LENS_TANGENTIAL = 0.95;
 const LENS_COMA = 1.1;
+// Out of focus, a point becomes an image of the lens opening. Toward the corners
+// the barrel of the lens cuts into it from one side: the cat's eye.
+const CATS_EYE = 0.75;
+// Points over which a lamp's view past a blurred edge is averaged.
+const EDGE_TAPS = 12;
 
 struct VOut {
   @builtin(position) pos: vec4f,
@@ -18,7 +23,19 @@ struct VOut {
   @location(1) @interpolate(flat) color: vec3f,
   @location(2) @interpolate(flat) inv: vec3f,  // inverse covariance of the spread (xx, xy, yy)
   @location(3) @interpolate(flat) halo: vec4f, // skirt weight, cutoff, skirt offset x, y
+  @location(4) @interpolate(flat) disc: vec4f, // out of focus: colour scale, radius px, edge softness px, share of the light in the disc
+  @location(5) @interpolate(flat) spot: vec4f, // the lamp on the frame (px from its centre), its distance, how far off the axis (0..1)
 };
+
+/// 1 if a building does not hide the lamp `dist` away, looking through this point of the frame.
+/// `front` asks about the tower in front only, otherwise about everything behind it only.
+fn clearAt(p: vec2f, dist: f32, front: bool) -> f32 {
+  let there = buildingAt(p);
+  if ((there < g.front.y) != front) {
+    return 1.0;
+  }
+  return step(dist * 0.998 - 1.0, there);
+}
 
 @vertex
 fn vs(
@@ -34,12 +51,22 @@ fn vs(
   out.color = vec3f(0.0);
   out.inv = vec3f(1.0, 0.0, 1.0);
   out.halo = vec4f(0.0, 9.0, 0.0, 0.0);
+  out.disc = vec4f(0.0);
+  out.spot = vec4f(0.0);
+  // Light on the road whose lamp faces away: see car() in src/city.ts.
+  if (c.z > 1.9) {
+    return out;
+  }
   let t1 = g.camPos.w;
   let t0 = g.prevCamPos.w;
   let m1 = drive(t1, d);
   let m0 = drive(t0, d);
   let w1 = curved(vec3f(a.x + c.x * m1, a.z, a.y + c.y * m1), g.camPos.xyz);
   let w0 = curved(vec3f(a.x + c.x * m0, a.z, a.y + c.y * m0), g.prevCamPos.xyz);
+  // A mirror shows only what stands in front of it.
+  if (dot(g.mirror.xyz, w1) + g.mirror.w <= 0.0) {
+    return out;
+  }
   let c1 = g.viewProj * vec4f(w1, 1.0);
   let c0 = g.prevViewProj * vec4f(w0, 1.0);
   if (c1.w < 40.0 || c0.w < 40.0) {
@@ -90,7 +117,7 @@ fn vs(
       let n0 = mix(hash3(vec3u(seed, u32(c0), 53u)).x, hash3(vec3u(seed, u32(c0) + 1u, 53u)).x, s0);
       let n1 = mix(hash3(vec3u(seed, u32(f0), 59u)).x, hash3(vec3u(seed, u32(f0) + 1u, 59u)).x, s1);
       let hemmed = hs.x * (1.0 - 0.85 * smoothstep(7.5, 12.0, b.w));
-      let skyline = max(0.65 * n0 + 0.35 * n1 - 0.42, 0.0) / 0.58 * (0.1 + 0.8 * hemmed);
+      let skyline = max(0.65 * n0 + 0.35 * n1 - 0.42, 0.0) / 0.58 * (0.1 + 0.8 * hemmed) * g.scene.w;
       level *= mix(0.04, 1.0, smoothstep(skyline - 0.035, skyline + 0.035, elevation));
     }
   }
@@ -103,6 +130,43 @@ fn vs(
   }
 
   let s = g.res.z;
+
+  // Out of focus: how wide a disc, and how much of the light has gone into it
+  // rather than the lens's ordinary spread.
+  let blur = blurAt(c1.w);
+  let radius = abs(blur);
+  let open = smoothstep(1.2 * s, 3.0 * s, radius);
+
+  if (g.scene.x > 0.5) {
+    // Buildings behind the one in front share the lamp's own blur, near enough:
+    // one look, straight at it. The tower in front can be blurred on its own
+    // account, and then its edge dims the lamp by degrees, taking away the
+    // light that would have passed through one side of the lens. When it is the
+    // lamp that is blurred, the edge cuts its disc instead: see fs().
+    let p = (p0 + p1) * 0.5;
+    var seen = clearAt(p, c1.w, false);
+    if (seen > 0.0 && open < 1.0) {
+      let edge = max(abs(blurAt(g.front.x)), 0.7 * s);
+      var sum = 0.0;
+      for (var k = 0; k < EDGE_TAPS; k++) {
+        let turn = f32(k) * 2.39996;
+        let u = vec2f(cos(turn), sin(turn)) * sqrt((f32(k) + 0.5) / f32(EDGE_TAPS));
+        sum += clearAt(p + u * edge, c1.w, true);
+      }
+      seen *= mix(sum / f32(EDGE_TAPS), 1.0, open);
+    }
+    if (seen <= 0.0) {
+      return out;
+    }
+    level *= seen;
+    // Street lamps throw their light down. From high overhead mostly the
+    // housing shows, and what is seen is the road it lights.
+    if (b.w > 0.0) {
+      let down = (g.camPos.y - w1.y) / dist;
+      level *= mix(1.0, 0.12, smoothstep(0.3, 0.85, down));
+    }
+  }
+
   // Distant lamps are seen through kilometres of unsteady air, which spreads them a little.
   var sigma = max(g.optics.y * s, 0.8) * (1.0 + 0.35 * smoothstep(7000.0, 40000.0, dist));
   if (a.w < 0.0) {
@@ -160,7 +224,29 @@ fn vs(
   out.color = energy * ampCore;
   out.inv = vec3f(cyy, -cxy, cxx) / det;
   out.halo = vec4f(skirt, reach * reach, tail);
+
+  out.spot = vec4f((p0 + p1) * 0.5, c1.w, r);
+  if (open > 0.0) {
+    let soft = max(sigma * 0.8, radius * 0.06);
+    let wide = max(extent, vec2f(radius + 2.0 * soft));
+    out.pos = vec4f((out.spot.xy + corner * wide) / half, 0.5, 1.0);
+    out.local = corner * wide;
+    // The same light over the disc's area instead.
+    out.disc = vec4f(area * s * s / (3.1416 * radius * radius) / (1.0 - SKIRT_ENERGY), radius, soft, open);
+  }
   return out;
+}
+
+/// The disc a blurred point makes, 0..1 across its edge: a little brighter toward the rim,
+/// and clipped on one side toward the corners of the frame.
+fn bokeh(p: vec2f, radius: f32, soft: f32, spot: vec4f) -> f32 {
+  let d = length(p);
+  let whole = 1.0 - smoothstep(radius - soft, radius + soft, d);
+  let axis = spot.xy / max(length(spot.xy), 1.0);
+  let barrel = length(p + axis * (radius * CATS_EYE * spot.w * spot.w));
+  let kept = 1.0 - smoothstep(radius * 1.02 - soft, radius * 1.02 + soft, barrel);
+  let q = d / radius;
+  return whole * kept * (0.82 + 0.36 * q * q * q * q);
 }
 
 fn spread(p: vec2f, inv: vec3f) -> f32 {
@@ -174,5 +260,17 @@ fn fs(in: VOut) -> @location(0) vec4f {
   let qs = spread(in.local - in.halo.zw, in.inv);
   let edge = 1.0 - smoothstep(0.5 * in.halo.y, in.halo.y, qs);
   let skirt = exp(-0.5 * qs / (SKIRT_SCALE * SKIRT_SCALE)) * edge;
-  return vec4f(in.color * (core + in.halo.x * skirt), 1.0);
+  let sharp = core + in.halo.x * skirt;
+  if (in.disc.w <= 0.0) {
+    return vec4f(in.color * sharp, 1.0);
+  }
+  var disc = bokeh(in.local, in.disc.y, in.disc.z, in.spot) * in.disc.x;
+  if (g.scene.x > 0.5) {
+    // Each part of the disc is light that came through one part of the lens. It
+    // got there only if the tower's edge was not in the way on that line.
+    let blur = blurAt(in.spot.z);
+    let past = in.spot.xy + in.local * (1.0 - blurAt(g.front.x) / blur);
+    disc *= clearAt(past, in.spot.z, true);
+  }
+  return vec4f(in.color * mix(sharp, disc, in.disc.w), 1.0);
 }

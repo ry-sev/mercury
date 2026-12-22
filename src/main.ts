@@ -3,10 +3,19 @@ import type { City } from "@/city.ts";
 import { initWebGPU } from "@/gpu.ts";
 import { smoothstep } from "@/math.ts";
 import { Renderer } from "@/renderer.ts";
-import { ASPECT, FPS, type Take, makeTake } from "@/shot.ts";
+import { ASPECT, FPS } from "@/shot.ts";
+import { type Piece, type Take, makeTake } from "@/take.ts";
 
-/** Widest frame we will render; beyond this the picture is scaled up by the browser. */
-const MAX_WIDTH = 3840;
+// Which piece this page shows: Mercury, or the tower that goes with it (tower.html).
+const piece: Piece = document.documentElement.dataset.piece === "tower" ? "tower" : "flight";
+const touchScreen = window.matchMedia("(pointer: coarse)").matches;
+
+/**
+ * Widest frame we will render; beyond this the picture is scaled up by the
+ * browser. The tower costs far more per pixel, and the lens is too soft for a
+ * wider frame to show anything more.
+ */
+const MAX_WIDTH = piece === "flight" ? 3840 : touchScreen ? 1600 : 2560;
 
 function fail(message: string): never {
   const note = document.querySelector<HTMLElement>("#note");
@@ -52,12 +61,12 @@ const heldFrame = held === null ? null : Math.round(Number(held) * FPS);
 const firstTake = Math.max(0, Math.floor(Number(params.get("take") ?? 0)) || 0);
 
 // The take on screen, and the one waiting to be cut to.
-let take = makeTake(firstTake);
+let take = makeTake(piece, firstTake);
 renderer.setCity(await build(take).catch((error: unknown) => fail(String(error))));
 let takeStart = 0;
 let upcoming: { take: Take; city: City } | null = null;
 function prepareNext(): void {
-  const next = makeTake(take.index + 1);
+  const next = makeTake(piece, take.index + 1);
   build(next).then(
     (city) => {
       upcoming = { take: next, city };
@@ -114,8 +123,7 @@ window.addEventListener("resize", layout);
 layout();
 
 // Browsers hold sound back until the page has been clicked or a key pressed.
-const sound = new Soundtrack();
-const touchScreen = window.matchMedia("(pointer: coarse)").matches;
+const sound = new Soundtrack(piece);
 const hint = document.querySelector<HTMLElement>("#hint");
 if (hint && heldFrame === null) {
   if (touchScreen) hint.textContent = "Tap for sound";

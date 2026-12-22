@@ -1,5 +1,7 @@
+import { type Player, playArpeggios } from "@/arpeggio.ts";
 import { smoothstep } from "@/math.ts";
 import { mulberry32 } from "@/random.ts";
+import type { Piece } from "@/take.ts";
 
 /**
  * The sound under the picture: a held organ chord over a pedal note, generated live. Nothing is
@@ -102,6 +104,8 @@ export interface SoundGraph {
   /** Overall loudness, 0..1. */
   level: AudioParam;
   start(when: number): void;
+  /** Line up every note that begins before this moment on the audio clock. */
+  schedule(until: number): void;
 }
 
 /** Impulse response of a large stone room: decaying noise that loses its top end as it dies. */
@@ -149,8 +153,12 @@ function noiseLoop(ctx: BaseAudioContext, seconds: number, seed: number): AudioB
   return buffer;
 }
 
-/** Wire the whole instrument into `ctx`. Works on a live context or an offline one. */
-export function buildSound(ctx: BaseAudioContext): SoundGraph {
+/**
+ * Wire the whole instrument into `ctx`. Works on a live context or an offline
+ * one. Both pieces play the same organ in the same room; the tower's figures
+ * bring a moving bass with them in place of Mercury's one pedal note.
+ */
+export function buildSound(ctx: BaseAudioContext, piece: Piece): SoundGraph {
   const rng = mulberry32(447);
   const sources: AudioScheduledSourceNode[] = [];
 
@@ -184,6 +192,9 @@ export function buildSound(ctx: BaseAudioContext): SoundGraph {
   bus.connect(dry).connect(master);
   bus.connect(room).connect(wet).connect(master);
 
+  const held = ctx.createGain();
+  held.connect(bus);
+
   // Harmonic lists run from the fundamental up; the wave table wants a leading slot for DC.
   const wave = ctx.createPeriodicWave(
     new Float32Array(HARMONICS.length + 1),
@@ -206,7 +217,7 @@ export function buildSound(ctx: BaseAudioContext): SoundGraph {
   for (const voice of VOICES) {
     // The slow tides act on the whole note, after its pipes are mixed.
     const balance = ctx.createGain();
-    balance.connect(bus);
+    balance.connect(held);
     for (const [period, depth] of voice.tides) tide(period, depth, balance.gain);
 
     const drift = ctx.createOscillator();
@@ -246,35 +257,37 @@ export function buildSound(ctx: BaseAudioContext): SoundGraph {
     }
   }
 
-  // The pedal. Its loudness follows an inverted cosine, so it begins at its
-  // floor, is fullest half a period in, and has withdrawn again by the end.
-  const reed = ctx.createPeriodicWave(
-    new Float32Array(PEDAL.harmonics.length + 1),
-    new Float32Array([0, ...PEDAL.harmonics]),
-    { disableNormalization: true },
-  );
-  const pedal = ctx.createGain();
-  const swell = (PEDAL.level * (1 - PEDAL.floor)) / 2;
-  pedal.gain.value = PEDAL.level * PEDAL.floor + swell;
-  const fromLow = ctx.createPeriodicWave(new Float32Array([0, -1]), new Float32Array(2), {
-    disableNormalization: true,
-  });
-  const breath = ctx.createOscillator();
-  breath.setPeriodicWave(fromLow);
-  breath.frequency.value = 1 / PEDAL.period;
-  const breathDepth = ctx.createGain();
-  breathDepth.gain.value = swell;
-  breath.connect(breathDepth).connect(pedal.gain);
-  sources.push(breath);
-  pedal.connect(bus);
-  for (const offset of [-PEDAL.spread / 2, PEDAL.spread / 2]) {
-    const osc = ctx.createOscillator();
-    osc.setPeriodicWave(reed);
-    osc.frequency.value = PEDAL.hz + offset;
-    const half = ctx.createGain();
-    half.gain.value = 0.5;
-    osc.connect(half).connect(pedal);
-    sources.push(osc);
+  if (piece === "flight") {
+    // The pedal. Its loudness follows an inverted cosine, so it begins at its
+    // floor, is fullest half a period in, and has withdrawn again by the end.
+    const reed = ctx.createPeriodicWave(
+      new Float32Array(PEDAL.harmonics.length + 1),
+      new Float32Array([0, ...PEDAL.harmonics]),
+      { disableNormalization: true },
+    );
+    const pedal = ctx.createGain();
+    const swell = (PEDAL.level * (1 - PEDAL.floor)) / 2;
+    pedal.gain.value = PEDAL.level * PEDAL.floor + swell;
+    const fromLow = ctx.createPeriodicWave(new Float32Array([0, -1]), new Float32Array(2), {
+      disableNormalization: true,
+    });
+    const breath = ctx.createOscillator();
+    breath.setPeriodicWave(fromLow);
+    breath.frequency.value = 1 / PEDAL.period;
+    const breathDepth = ctx.createGain();
+    breathDepth.gain.value = swell;
+    breath.connect(breathDepth).connect(pedal.gain);
+    sources.push(breath);
+    pedal.connect(bus);
+    for (const offset of [-PEDAL.spread / 2, PEDAL.spread / 2]) {
+      const osc = ctx.createOscillator();
+      osc.setPeriodicWave(reed);
+      osc.frequency.value = PEDAL.hz + offset;
+      const half = ctx.createGain();
+      half.gain.value = 0.5;
+      osc.connect(half).connect(pedal);
+      sources.push(osc);
+    }
   }
 
   const noise = ctx.createBufferSource();
@@ -296,10 +309,16 @@ export function buildSound(ctx: BaseAudioContext): SoundGraph {
   noise.connect(hiss).connect(bed);
   sources.push(noise);
 
+  let figures: Player | null = null;
   return {
     level: master.gain,
     start(when: number): void {
       for (const source of sources) source.start(when);
+      if (piece !== "tower") return;
+      figures = playArpeggios(ctx, bus, held.gain, PEDAL.hz, when);
+    },
+    schedule(until: number): void {
+      figures?.schedule(until);
     },
   };
 }
@@ -315,12 +334,17 @@ export function soundLevelAt(t: number): number {
 
 /** The live soundtrack. Browsers only allow sound after a click or key press, so it starts on request. */
 export class Soundtrack {
+  private readonly piece: Piece;
   private ctx: AudioContext | null = null;
   private graph: SoundGraph | null = null;
   private muted = false;
   /** Film time at which the sound first came on. */
   private since: number | null = null;
   private running = true;
+
+  constructor(piece: Piece) {
+    this.piece = piece;
+  }
 
   get started(): boolean {
     return this.ctx !== null;
@@ -335,7 +359,7 @@ export class Soundtrack {
     const session = (navigator as Navigator & { audioSession?: { type: string } }).audioSession;
     if (session) session.type = "playback";
     this.ctx = new AudioContext({ latencyHint: "playback" });
-    this.graph = buildSound(this.ctx);
+    this.graph = buildSound(this.ctx, this.piece);
     this.graph.start(this.ctx.currentTime);
     this.apply();
   }
@@ -346,6 +370,8 @@ export class Soundtrack {
     this.since ??= seconds;
     const target = this.muted ? 0 : soundLevelAt(seconds - this.since);
     this.graph.level.setTargetAtTime(target, this.ctx.currentTime, 0.12);
+    // Far enough ahead that a slow frame, or a new city arriving, never drops a note.
+    this.graph.schedule(this.ctx.currentTime + 1.5);
   }
 
   toggleMute(): void {

@@ -14,6 +14,26 @@ line of flight, the helicopter somewhere else or absent.
 
 View it at **https://mercury.severino.dev/** in a browser with WebGPU.
 
+## The tower
+
+A companion piece, at `/tower`: the same night and the same film, from about
+the 30th floor, with the corner of an office tower standing in front of the
+city. Five set-ups play in turn, and each time round the city, the tower and
+the side of the avenue it stands on are different.
+
+![The corner of a dark office tower with a few lit windows, and past it an orange avenue running between other towers to the horizon](docs/tower.png)
+
+| `?take=` | Set-up                                                                  |
+| -------- | ----------------------------------------------------------------------- |
+| `0`      | Locked-off telephoto, with the avenue compressed behind the corner      |
+| `1`      | A slow drift sideways, the building's edge wiping across the city       |
+| `2`      | Rack focus, from the offices to the city                                |
+| `3`      | Straight down the wall to the crossing below                            |
+| `4`      | Time-lapse: offices go dark one by one while the cleaners' lights climb |
+
+It plays the same organ in the same room, and opens on the same held chord.
+Broken chords then gather under it, thin out, and hand back to the chord alone.
+
 ## Running it
 
 You need a browser with WebGPU (current Chrome, Edge or Safari) and a recent
@@ -58,7 +78,8 @@ Options in the address bar:
 | `?t=5.5`  | Hold on one moment, in seconds, of the chosen take. No sound. |
 | `?hdr=0`  | Force HDR highlights off (`?hdr=1` forces them on)            |
 
-Options combine with `&`, for example `?take=2&t=6`.
+Options combine with `&`, for example `?take=2&t=6`. The keys and options work
+the same on both pages.
 
 ## What is on screen
 
@@ -79,37 +100,59 @@ Options combine with `&`, for example `?take=2&t=6`.
 
 ## How the code is laid out
 
-| File                 | Role                                                                   |
-| -------------------- | ---------------------------------------------------------------------- |
-| `src/main.ts`        | Start-up, the timeline of takes and cuts, keyboard and window handling |
-| `src/shot.ts`        | What a take is: the camera's path and the helicopter's                 |
-| `src/city.ts`        | Generates one take's city: every light, and the map of its streets     |
-| `src/city.worker.ts` | Runs the city generator on a background thread for the next take       |
-| `src/renderer.ts`    | The WebGPU pipelines and the per-frame draw                            |
-| `src/audio.ts`       | The synthesized soundtrack                                             |
-| `src/gpu.ts`         | WebGPU and canvas set-up, including HDR                                |
-| `src/math.ts`        | Small vector and matrix helpers                                        |
-| `src/random.ts`      | Seeded random numbers, so each take is the same on every load          |
-| `src/shaders/`       | WGSL: lamps, ground pools, searchlight beam, bloom, and the film pass  |
+| File                 | Role                                                                            |
+| -------------------- | ------------------------------------------------------------------------------- |
+| `src/main.ts`        | Start-up, the timeline of takes and cuts, keyboard and window handling          |
+| `src/take.ts`        | Which piece a take belongs to, and where its camera is                          |
+| `src/shot.ts`        | Mercury's takes: the camera's path and the helicopter's                         |
+| `src/tower.ts`       | The tower's takes: its five set-ups, and what its walls reflect                 |
+| `src/city.ts`        | Generates one take's city: every light, and the map of its streets              |
+| `src/city.worker.ts` | Runs the city generator on a background thread for the next take                |
+| `src/downtown.ts`    | Places buildings on ground the streets leave free, for the tower                |
+| `src/infill.ts`      | The low buildings between, and what stands on their roofs                       |
+| `src/shops.ts`       | The tower's street life: shopfronts, signs, awnings, and people                 |
+| `src/renderer.ts`    | The WebGPU pipelines and the per-frame draw                                     |
+| `src/facades.ts`     | The passes that draw buildings, their reflections and their focus               |
+| `src/audio.ts`       | The synthesized soundtrack                                                      |
+| `src/arpeggio.ts`    | The tower's figures: its chords, their order, and who plays when                |
+| `src/gpu.ts`         | WebGPU and canvas set-up, including HDR                                         |
+| `src/math.ts`        | Small vector and matrix helpers                                                 |
+| `src/random.ts`      | Seeded random numbers, so each take is the same on every load                   |
+| `src/shaders/`       | WGSL: lamps, ground, road sheen, beam, facades, cars, people, lens, bloom, film |
 
 Each frame is drawn in three stages. Ground pools, the searchlight beam and
 the lamps are added into a floating-point image. That image is blurred at
 several scales for glare, halation and haze. A final pass applies the lens and
 film look and writes to the screen.
 
+With the tower there is a stage before these. The city is drawn as each visible
+wall of the tower reflects it, then the buildings are drawn as plain boxes into
+images of their own, with every window and the room behind it worked out in the
+shader. The lamps read how far away the buildings are to know whether they are
+hidden. A lamp is hidden or not at its own point, so its glare still spreads
+over the edge it stands behind; out of focus, the edge cuts into its disc.
+
 ## Changing the look
 
 | To change                                                | Look at                                                  |
 | -------------------------------------------------------- | -------------------------------------------------------- |
-| Exposure, grain, haze, lamp size, HDR peak               | `LOOK` in `src/renderer.ts`                              |
+| Exposure, grain, haze, lamp size, HDR peak               | `FLIGHT_LOOK` and `TOWER_LOOK` in `src/renderer.ts`      |
 | The helicopter's lights and beam                         | `HELICOPTER` in `src/renderer.ts`                        |
-| The original shot, and how later takes vary              | `makeTake()` in `src/shot.ts`                            |
+| The original shot, and how later takes vary              | `makeFlightTake()` in `src/shot.ts`                      |
 | The searchlight's sweep                                  | `SWEEP_KEYS` in `src/shot.ts`                            |
 | Freeway, turned districts, where the avenue turns orange | `layoutFor()` in `src/city.ts`                           |
 | Hills and where the city ends                            | `terrain()` and `cityEdge()` in `src/city.ts`            |
 | Lens softness toward the corners                         | The `LENS_` constants in `src/shaders/lights.wgsl`       |
 | Bloom, halation, ground brightness, colour               | The constants at the top of `src/shaders/composite.wgsl` |
 | The rooftop pattern                                      | `groundTone()` in `src/shaders/common.wgsl`              |
+| The tower's set-ups: camera, lens, focus, lit offices    | `makeTowerTake()` in `src/tower.ts`                      |
+| How many buildings, how tall, and where                  | `layDowntown()` in `src/downtown.ts`                     |
+| Which offices are lit, and what is in them               | `office()` and `room()` in `src/shaders/facade.wgsl`     |
+| How tightly the blocks are built up, and roof furniture  | `fillIn()` in `src/infill.ts`                            |
+| How many shops are open, their signs, and the crowd      | `openShops()` and `crowd()` in `src/shops.ts`            |
+| What colors the cars are painted                         | `PAINTS` in `src/shaders/common.wgsl`                    |
+| How far the avenue shines, and how long its streaks are  | `POLISH`, `ROUGHNESS` in `src/shaders/sheen.wgsl`        |
+| The tower's chords, figures, balance and tempo           | `CHORDS`, `FIGURES`, `STOPS`, `ARC` in `src/arpeggio.ts` |
 | The chord, the pedal note, pitch waver                   | `VOICES`, `PEDAL` and `WOW` in `src/audio.ts`            |
 
 ## License

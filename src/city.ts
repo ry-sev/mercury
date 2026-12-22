@@ -1,12 +1,16 @@
-import { ASPECT, FOV_Y, type Take, cameraAt } from "@/shot.ts";
+import { type Building, type GlowMap, glowMap, layDowntown, nearestFirst } from "@/downtown.ts";
+import { type Junction, openShops } from "@/shops.ts";
 import { smoothstep } from "@/math.ts";
 import { mulberry32 } from "@/random.ts";
+import { ASPECT } from "@/shot.ts";
+import { type Take, cameraAt } from "@/take.ts";
+import { CROSSING, type Tower, reflectedIn } from "@/tower.ts";
 
 /**
  * Every light in the scene is one instance of 16 floats:
  *   a = x, z, height above sea level, seed
  *   b = r, g, b (scaled by intensity), pool radius in metres (0 = no pool)
- *   c = velocity x, velocity z, clear (1 = nothing ever stands in front of it), aux
+ *   c = velocity x, velocity z, clear (1 or more = no roof or tree ever stands in front of it, 2 = no lamp to be seen at all), aux
  *   d = stop time, go time, change in brightness while standing, blink period in seconds (0 = steady)
  * Each is a lamp: a point of light plus a pool on the ground beneath it, which
  * aux scales.
@@ -39,13 +43,17 @@ export interface City {
   instances: Float32Array;
   count: number;
   streets: StreetMap;
+  /** Only in takes with a tower: the buildings that stand up out of the city, and the light in the streets around them. */
+  buildings: Building[];
+  glow: GlowMap | null;
+  /** The people on the pavements, in the same form as the lights. */
+  people: Float32Array<ArrayBuffer>;
 }
 
-type RGB = readonly [number, number, number];
+export type RGB = readonly [number, number, number];
 
 const X_MIN = -72000;
 const X_MAX = 40000;
-const Z_MAX = 400;
 const Z_MIN = -60000;
 const FAR = 50000;
 
@@ -88,9 +96,81 @@ interface Layout {
   /** How far the camera travels. */
   travel: number;
   side: number;
+  /** How far the city runs on behind the starting point (south is +Z). */
+  south: number;
+  /** Lights nearer than this, in metres ahead of the camera, are never in frame. */
+  nearest: number;
+  traffic: Traffic;
+  /** The building the camera stands beside, if there is one. Nothing else is put on its lot. */
+  tower: Tower | null;
+}
+
+interface Traffic {
+  /** Metres a second, in screen time. */
+  speed: number;
+  /**
+   * How fast the freeway runs, and the streets other than the avenue, as
+   * multiples of that. The avenue recedes from the camera, which hides most of
+   * its speed; whatever crosses the frame shows all of it.
+   */
+  freeway: number;
+  streets: number;
+  /** Softness of a vehicle's braking and pulling away, in seconds squared. */
+  ease: number;
+  /** Seconds between one car pulling away from a light and the car behind it following. */
+  startWave: number;
+  /** Seen close enough that a car's two lamps show separately, and signals can be read. */
+  close: boolean;
+  /** Seen from above, where a car shows its lamps at both ends whichever way it is going. */
+  overhead: boolean;
+  /** Time-lapse: no stopping, just unbroken streams along the avenue. */
+  streams: boolean;
+}
+
+/** Undercranked, like everything else in the flight: about four times real speed. */
+export const FLIGHT_TRAFFIC: Traffic = {
+  speed: 56,
+  freeway: 2,
+  streets: 1,
+  ease: 0.06,
+  startWave: 0.28,
+  close: false,
+  overhead: false,
+  streams: false,
+};
+/** Nearer the ground the same speed looks frantic, so the tower's traffic runs at about twice real speed. */
+const TOWER_TRAFFIC: Traffic = {
+  speed: 27,
+  freeway: 1.4,
+  streets: 1,
+  ease: 0.5,
+  startWave: 0.5,
+  close: true,
+  overhead: false,
+  streams: false,
+};
+
+export function trafficFor(take: Take): Traffic {
+  if (take.piece === "flight") return FLIGHT_TRAFFIC;
+  if (take.setUp === "lapse")
+    return { ...TOWER_TRAFFIC, speed: 210, freeway: 0.4, streets: 0.3, streams: true };
+  return take.setUp === "down" ? { ...TOWER_TRAFFIC, overhead: true } : TOWER_TRAFFIC;
 }
 
 function layoutFor(take: Take): Layout {
+  if (take.piece === "tower") {
+    const map = { x0: -3500, z0: -6500, spanX: 7000, spanZ: 8500, cell: 5 };
+    return {
+      ...drawLayout(take.seed, take.side, 0, map),
+      // Orange from end to end: here the avenue is the one warm thing in the picture.
+      sodiumFrom: Infinity,
+      sodiumTo: -15000,
+      south: 7000,
+      nearest: 40,
+      traffic: trafficFor(take),
+      tower: take.tower,
+    };
+  }
   const travel = take.forwardSpeed * take.seconds;
   const map = {
     x0: take.side > 0 ? -7000 : -6000,
@@ -116,12 +196,24 @@ function layoutFor(take: Take): Layout {
       map,
       travel,
       side: 1,
+      ...FLIGHT_GROUND,
     };
   }
-  const r = mulberry32(take.seed ^ 0x51ed);
+  return drawLayout(take.seed, take.side, travel, map);
+}
+
+/** What the flight needs to know about the ground under it, the same in every take. */
+const FLIGHT_GROUND = {
+  south: 400,
+  nearest: 300,
+  traffic: FLIGHT_TRAFFIC,
+  tower: null,
+} as const;
+
+function drawLayout(seed: number, s: number, travel: number, map: Layout["map"]): Layout {
+  const r = mulberry32(seed ^ 0x51ed);
   const flip = (): number => (r() < 0.5 ? 1 : -1);
   const turn = (): number => (22 + 22 * r()) * flip();
-  const s = take.side;
   return {
     sodiumFrom: -(500 + 2200 * r()),
     sodiumTo: -(9000 + 6000 * r()),
@@ -163,6 +255,7 @@ function layoutFor(take: Take): Layout {
     map,
     travel,
     side: s,
+    ...FLIGHT_GROUND,
   };
 }
 
@@ -240,8 +333,10 @@ function density(x: number, z: number): number {
   const reach = smoothstep(7000, 22000, d);
   const edge = cityEdge(x, z);
   const slope = 1 - smoothstep(130, 280, terrain(x, z));
+  // Around a downtown the streets are lit whatever the neighbourhood.
+  const central = layout.tower ? 0.5 * (1 - smoothstep(2500, 7000, d)) : 0;
   return (
-    (0.3 + 1.0 * smoothstep(0.25, 0.75, n)) *
+    (0.3 + central + 1.0 * smoothstep(0.25, 0.75, n)) *
     (1 - reach * (1 - town) * 0.95) *
     (1 - smoothstep(edge - 5000, edge, d)) *
     slope
@@ -253,6 +348,7 @@ function density(x: number, z: number): number {
  * 0 where the city is continuous, 1 in the middle of a dark patch. Kept off the avenue.
  */
 function voidAmount(x: number, z: number): number {
+  if (layout.tower && Math.hypot(x, z) < 2200) return 0;
   const n = 0.65 * vnoise(x / 2400 + 3.3, z / 2400 + 7.1, 9) + 0.35 * vnoise(x / 850, z / 850, 10);
   return smoothstep(0.66, 0.73, n) * smoothstep(150, 500, Math.abs(x));
 }
@@ -297,18 +393,26 @@ const HEADLIGHT: RGB = [1.0, 0.9, 0.72];
 
 export function buildCity(take: Take): City {
   layout = layoutFor(take);
-  salt = take.index === 0 ? 0 : take.seed;
+  salt = take.piece === "flight" && take.index === 0 ? 0 : take.seed;
   const rng = mulberry32(take.seed);
 
   // The camera's ground footprint at a handful of moments in the take. A light
   // is kept only if it falls inside one of them.
-  const tanX = Math.tan(FOV_Y / 2) * ASPECT;
+  const tanX = Math.tan(cameraAt(take, 0).fovY / 2) * ASPECT;
   const views: { x: number; z: number; fx: number; fz: number }[] = [];
   for (let t = 0; t <= take.seconds + 1; t += 2) {
     const cam = cameraAt(take, t);
-    const l = Math.hypot(cam.fwd[0], cam.fwd[2]);
-    views.push({ x: cam.pos[0], z: cam.pos[2], fx: cam.fwd[0] / l, fz: cam.fwd[2] / l });
+    // What the tower's glass reflects has to be there too.
+    const eyes = layout.tower
+      ? [cam, ...reflectedIn(layout.tower, cam).map((m) => m.camera)]
+      : [cam];
+    for (const { pos, fwd } of eyes) {
+      const l = Math.hypot(fwd[0], fwd[2]);
+      views.push({ x: pos[0], z: pos[2], fx: fwd[0] / l, fz: fwd[2] / l });
+    }
   }
+  /** Close under a tower the camera may be looking any way at all, so everything within this distance is kept. */
+  const around = layout.tower ? 700 : 0;
 
   /** Closest the camera ever gets to this point while it is in frame, or -1 if never seen. */
   function nearest(x: number, z: number): number {
@@ -316,11 +420,13 @@ export function buildCity(take: Take): City {
     for (const v of views) {
       const dx = x - v.x;
       const dz = z - v.z;
-      const ahead = dx * v.fx + dz * v.fz;
-      if (ahead < 300 || ahead > FAR) continue;
-      const side = dx * -v.fz + dz * v.fx;
-      if (Math.abs(side) > ahead * tanX * 1.12 + 260) continue;
       const d = Math.hypot(dx, dz);
+      if (d >= around) {
+        const ahead = dx * v.fx + dz * v.fz;
+        if (ahead < layout.nearest || ahead > FAR) continue;
+        const side = dx * -v.fz + dz * v.fx;
+        if (Math.abs(side) > ahead * tanX * 1.12 + 260) continue;
+      }
       if (best < 0 || d < best) best = d;
     }
     return best;
@@ -333,8 +439,15 @@ export function buildCity(take: Take): City {
   const mapH = Math.round(layout.map.spanZ / layout.map.cell);
   const paved = new Uint8Array(mapW * mapH);
 
+  /** The tower's own lot, its forecourt included. */
+  function onLot(x: number, z: number): boolean {
+    const t = layout.tower;
+    return t !== null && Math.abs(x - t.x) < t.halfX + 5 && Math.abs(z - t.z) < t.halfZ + 5;
+  }
+
   /** Mark a disc of ground as paved. */
   function pave(x: number, z: number, radius: number): void {
+    if (onLot(x, z)) return;
     const cx = (x - layout.map.x0) / layout.map.cell;
     const cz = (z - layout.map.z0) / layout.map.cell;
     const r = Math.max(radius / layout.map.cell, 0.75);
@@ -397,6 +510,7 @@ export function buildCity(take: Take): City {
   ): void {
     const d = nearest(x, z);
     if (d < 0) return;
+    if (vx === 0 && vz === 0 && onLot(x, z)) return;
     let gain = intensity;
     if (d > THIN_START) {
       const keep = (THIN_START / d) ** 2;
@@ -638,7 +752,7 @@ export function buildCity(take: Take): City {
   }
 
   const nsMajors = layoutMajors(0, X_MIN, X_MAX, 11);
-  const ewMajors = layoutMajors(-340, Z_MIN, Z_MAX + 900, 12);
+  const ewMajors = layoutMajors(-340, Z_MIN, layout.south + 900, 12);
   for (const m of nsMajors) {
     if (m.pos === 0 || m.cls === 3 || rng() > 0.14) continue;
     const cut = ewMajors[Math.floor(rng() * ewMajors.length)]!.pos;
@@ -914,8 +1028,8 @@ export function buildCity(take: Take): City {
   const clearFrontage = (z: number): boolean => Math.abs(freewayOffset(0, z)) > 110;
   // It thins out over its last ten kilometres and is gone where the city is.
   const AVENUE_END = -24000;
-  paveLine(0, Z_MAX + 200, 0, AVENUE_END, 17);
-  for (let z = Z_MAX + 200; z > AVENUE_END; z -= 30) {
+  paveLine(0, layout.south + 200, 0, AVENUE_END, 17);
+  for (let z = layout.south + 200; z > AVENUE_END; z -= 30) {
     const taper = smoothstep(AVENUE_END + 11000, AVENUE_END, z);
     if (rng() < taper) continue;
     const orange = z < layout.sodiumFrom && z > layout.sodiumTo;
@@ -1030,7 +1144,8 @@ export function buildCity(take: Take): City {
         }
       }
     }
-    // Signals over the junction.
+    // Signals over the junction. Close to, the avenue's work properly: see signals().
+    if (layout.traffic.close && cx === 0) return;
     push(cx + 6, cz + 6, 6, rng() < 0.5 ? RED : GREEN, 0.3, 0);
   }
 
@@ -1118,7 +1233,7 @@ export function buildCity(take: Take): City {
   }
   for (let n = 0, placed = 0; n < 4000 && placed < 9; n++) {
     const x = X_MIN + rng() * (X_MAX - X_MIN);
-    const z = Z_MIN + rng() * (Z_MAX - Z_MIN);
+    const z = Z_MIN + rng() * (layout.south - Z_MIN);
     if (terrain(x, z) < 240 || nearest(x, z) < 0) continue;
     placed++;
     const masts = 2 + Math.floor(rng() * 5);
@@ -1139,25 +1254,27 @@ export function buildCity(take: Take): City {
   }
 
   // --- Isolated bright lamps: ballfields, rooftops, towers.
-  const singles = Math.round(((X_MAX - X_MIN) * (Z_MAX - Z_MIN) * 3) / 1e6);
+  const singles = Math.round(((X_MAX - X_MIN) * (layout.south - Z_MIN) * 3) / 1e6);
   for (let n = 0; n < singles; n++) {
     const x = X_MIN + rng() * (X_MAX - X_MIN);
-    const z = Z_MIN + rng() * (Z_MAX - Z_MIN);
+    const z = Z_MIN + rng() * (layout.south - Z_MIN);
     const k = rng();
     const col = k < 0.5 ? COOL_WHITE : k < 0.75 ? WHITE : k < 0.9 ? BLUE : RED;
     push(x, z, 12, col, 2.5 + rng() * 3, rng() < 0.5 ? 12 : 0, 0, 0, 0, 0.8);
   }
 
   // --- Traffic. Tail-lights recede up the right-hand lanes, headlights come
-  // down the left. Screen speeds are four times real, like everything else.
-  const CAR_SPEED = 56;
-  /** Seconds between one car pulling away from a light and the car behind it following. */
-  const START_WAVE = 0.28;
+  // down the left.
+  const CAR_SPEED = layout.traffic.speed;
+  const STREET_SPEED = CAR_SPEED * layout.traffic.streets;
+  const START_WAVE = layout.traffic.startWave;
+  /** Matches the body drawn in src/shaders/cars.wgsl. */
+  const CAR_LENGTH = 4.6;
   /** Signals run a cycle of half green, half red (screen time). */
   const SIGNAL_HALF = 9;
 
   /** Matches the shader: a smooth max(x, 0), used to work out where a braking car comes to rest. */
-  const since = (x: number): number => 0.5 * (x + Math.sqrt(x * x + 0.06));
+  const since = (x: number): number => 0.5 * (x + Math.sqrt(x * x + layout.traffic.ease));
 
   // Which way the camera faces, on the ground, taken at the middle of the take.
   const gaze = cameraAt(take, take.seconds / 2).fwd;
@@ -1179,7 +1296,33 @@ export function buildCity(take: Take): City {
     dim = 1,
   ): void {
     const receding = vx * gaze[0] + vz * gaze[2] > 0;
-    if (receding) {
+    if (layout.traffic.close) {
+      // Two lamps, a car's width apart, at whichever end faces the camera, or at
+      // both from above. (x, z) is the front of the car, so that is what stops at the line.
+      const run = Math.hypot(vx, vz);
+      const ux = vx / run;
+      const uz = vz / run;
+      const { overhead } = layout.traffic;
+      const head = (0.4 + 0.4 * rng()) * dim;
+      const tail = (0.3 + 0.15 * rng()) * dim;
+      for (const half of [-0.75, 0.75]) {
+        const lx = x - uz * half;
+        const lz = z + ux * half;
+        // One lamp of the car also carries its body: see src/shaders/cars.wgsl.
+        const body = half < 0 ? 1.25 : 1;
+        if (receding || overhead) {
+          const bx = lx - ux * CAR_LENGTH;
+          const bz = lz - uz * CAR_LENGTH;
+          push(bx, bz, 0.9, RED, tail, 0, vx, vz, receding ? body : 1, 1, stopAt, goAt, 1.8);
+        }
+        if (!receding || overhead)
+          push(lx, lz, 0.7, HEADLIGHT, head, 0, vx, vz, receding ? 1 : body, 0, stopAt, goAt, -0.4);
+      }
+      // The road ahead, lit by the pair of them, which shows even when the lamps
+      // themselves face away. A `clear` of 2 is light with no lamp to be seen.
+      const onRoad = receding && !overhead ? 4.4 : 6;
+      push(x, z, 0.7, HEADLIGHT, head, 4, vx, vz, 2, onRoad, stopAt, goAt, -0.4);
+    } else if (receding) {
       push(x, z, 1, RED, (0.32 + 0.2 * rng()) * dim, 0, vx, vz, 1, 1, stopAt, goAt, 1.5);
     } else {
       // Standing nose to tail, most of a car's beam is lost on the one in front.
@@ -1253,6 +1396,28 @@ export function buildCity(take: Take): City {
     }
   }
 
+  /**
+   * The lamps of one junction's signals that face the camera: red, amber and
+   * green on the far side, on the same clock as the traffic they stop.
+   * A standing lamp with a stop and a go time changes brightness between them.
+   */
+  function signals(z: number, avenueRed: boolean, change: number): void {
+    const back = change + SIGNAL_HALF;
+    const show = (x: number, y: number, col: RGB, from: number, to: number, lit: boolean): void => {
+      // `lit` lamps burn except between the two times; the others only between them.
+      const K = 400;
+      push(x, z - 15, y, col, lit ? 1.1 : 1.1 / (1 + K), 0, 0, 0, 1, 1, from, to, lit ? -1 : K);
+    };
+    for (const x of [6, 13]) {
+      const y = x === 6 ? 6.4 : 3.6;
+      show(x, y + 0.7, RED, change, back, avenueRed);
+      show(x, y - 0.7, GREEN, change, avenueRed ? back - 0.9 : back, !avenueRed);
+      const amber = avenueRed ? back : change;
+      show(x, y, YELLOW, amber - 0.9, amber, false);
+    }
+  }
+
+  let junction: Junction = { avenueRed: false, change: 0 };
   // Every signal along the avenue, with the cross street running on the opposite phase.
   for (let j = 0; j < junctions.length; j++) {
     const { z, cls } = junctions[j]!;
@@ -1260,6 +1425,9 @@ export function buildCity(take: Take): City {
     const phase = ihash(j, 7, 77) * SIGNAL_HALF * 2;
     const avenueRed = phase >= SIGNAL_HALF;
     const change = Math.max(0.6, (avenueRed ? SIGNAL_HALF * 2 : SIGNAL_HALF) - phase);
+    if (z === CROSSING) junction = { avenueRed, change };
+    if (layout.traffic.streams) continue;
+    if (layout.traffic.close) signals(z, avenueRed, change);
     // Northbound traffic stops on the near side of the junction, southbound on the far side.
     approach(0, z + 16, 0, -1, [4, 7.5], avenueRed, change, 1);
     approach(0, z - 16, 0, 1, [4, 7.5], avenueRed, change, 1);
@@ -1269,12 +1437,28 @@ export function buildCity(take: Take): City {
     }
   }
 
+  // Time-lapse runs the signals together into bunches, one after another, that never stop.
+  if (layout.traffic.streams) {
+    const run = CAR_SPEED * take.seconds;
+    for (const lane of [-7.5, -4, 4, 7.5]) {
+      const north = lane > 0;
+      const speed = CAR_SPEED * (0.92 + 0.16 * rng());
+      const from = north ? 1500 + run : 1500;
+      const to = north ? -14000 : -14000 - run;
+      for (let z = from; z > to;) {
+        const bunch = vnoise(z / 260, lane, 91);
+        z -= 7 + 24 * rng() + 90 * smoothstep(0.6, 0.3, bunch) * rng();
+        car(lane + (rng() - 0.5), z, 0, north ? -speed : speed);
+      }
+    }
+  }
+
   // Elsewhere, loose platoons on the bigger streets.
   function platoonsNS(x0: number, zFrom: number, zTo: number, gap: number): void {
     for (const lane of [-4, 4]) {
       const away = lane > 0;
       for (let z = zFrom - gap * rng(); z > zTo; z -= gap * (0.5 + rng())) {
-        const speed = CAR_SPEED * (0.8 + 0.4 * rng()) * (away ? -1 : 1);
+        const speed = STREET_SPEED * (0.8 + 0.4 * rng()) * (away ? -1 : 1);
         const cars = 2 + Math.floor(rng() * 7);
         for (let k = 0; k < cars; k++)
           car(x0 + lane, z - k * (10 + 14 * rng()), 0, speed, FREE, FREE, 0.8);
@@ -1286,7 +1470,7 @@ export function buildCity(take: Take): City {
       for (let x = xFrom + gap * rng(); x < xTo; x += gap * (0.5 + rng())) {
         // The avenue's own junctions are handled above.
         if (Math.abs(x) < 500) continue;
-        const speed = CAR_SPEED * (0.8 + 0.4 * rng()) * (lane > 0 ? 1 : -1);
+        const speed = STREET_SPEED * (0.8 + 0.4 * rng()) * (lane > 0 ? 1 : -1);
         const cars = 2 + Math.floor(rng() * 5);
         for (let k = 0; k < cars; k++)
           car(x - k * (10 + 14 * rng()), z0 + lane, speed, 0, FREE, FREE, 0.5);
@@ -1297,7 +1481,7 @@ export function buildCity(take: Take): City {
     if (m.pos === 0 || Math.abs(m.pos) > 9000) continue;
     platoonsNS(
       m.pos,
-      Math.min(Z_MAX + 900, m.to),
+      Math.min(layout.south + 900, m.to),
       Math.max(-13000, m.from),
       m.cls === 3 ? 420 : 700,
     );
@@ -1314,7 +1498,7 @@ export function buildCity(take: Take): City {
     const run = Math.hypot(1, freeway.slope);
     const fx = 1 / run;
     const fz = -freeway.slope / run;
-    const FREEWAY_SPEED = 112;
+    const FREEWAY_SPEED = CAR_SPEED * layout.traffic.freeway;
     paveLine(-42000 * fx, freeway.z - 42000 * fz, 34000 * fx, freeway.z + 34000 * fz, 24);
     for (const lane of [-17, -13.5, -10, 10, 13.5, 17]) {
       const outbound = lane > 0;
@@ -1348,6 +1532,30 @@ export function buildCity(take: Take): City {
         );
       }
     }
+  }
+
+  // --- Buildings tall enough to stand in front of the city, and the lights on their roofs.
+  let buildings: Building[] = [];
+  let glow: GlowMap | null = null;
+  let people = new Float32Array(0);
+  if (take.piece === "tower") {
+    const map = { ...layout.map, width: mapW, height: mapH };
+    const downtown = layDowntown(take, map, paved, (x, z) => !inOldTown(x, z));
+    buildings = downtown.buildings;
+    count = clearInside(data, count, buildings);
+    for (const l of downtown.lights)
+      push(l.x, l.z, l.y, l.rgb, l.gain, 0, 0, 0, 1, 1, FREE, FREE, 0, l.blink);
+    glow = glowMap(map, data, count, INSTANCE_FLOATS);
+    const street = openShops(take, buildings, junction, (x, z) => {
+      const i = Math.floor((x - map.x0) / map.cell);
+      const j = Math.floor((z - map.z0) / map.cell);
+      return i >= 0 && j >= 0 && i < mapW && j < mapH && paved[j * mapW + i] !== 0;
+    });
+    buildings = nearestFirst(take, [...buildings, ...street.parts]);
+    people = street.people;
+    // Light with no lamp to be seen, as ahead of a car. Its stop time is when the shop shuts.
+    for (const s of street.spills)
+      push(s.x, s.z, 0, s.rgb, s.gain, s.radius, 0, 0, 2, 1.1, s.closes, FREE);
   }
 
   // Second channel of the street map: the paving spread outward by a couple of
@@ -1391,5 +1599,27 @@ export function buildCity(take: Take): City {
       spanX: layout.map.spanX,
       spanZ: layout.map.spanZ,
     },
+    buildings,
+    glow,
+    people,
   };
+}
+
+/** Drop the standing lamps that a building has been put on top of. Returns how many lights are left. */
+function clearInside(data: Float32Array, count: number, buildings: readonly Building[]): number {
+  let kept = 0;
+  for (let n = 0; n < count; n++) {
+    const o = n * INSTANCE_FLOATS;
+    const x = data[o]!;
+    const z = data[o + 1]!;
+    const moving = data[o + 8] !== 0 || data[o + 9] !== 0;
+    if (
+      !moving &&
+      buildings.some((b) => Math.abs(x - b.x) < b.halfX + 1 && Math.abs(z - b.z) < b.halfZ + 1)
+    )
+      continue;
+    if (kept !== n) data.copyWithin(kept * INSTANCE_FLOATS, o, o + INSTANCE_FLOATS);
+    kept++;
+  }
+  return kept;
 }

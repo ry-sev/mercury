@@ -19,7 +19,8 @@ export const SHUTTER = 0.3 / FPS;
  * The original was shot undercranked from a helicopter, so ground speed on
  * screen is about four times real. Speeds here are in screen time.
  */
-export interface Take {
+export interface FlightTake {
+  piece: "flight";
   index: number;
   /** Seeds the city that this take flies over. */
   seed: number;
@@ -65,9 +66,10 @@ function sideOf(index: number): { side: number; turned: boolean } {
   return { side, turned };
 }
 
-export function makeTake(index: number): Take {
+export function makeFlightTake(index: number): FlightTake {
   if (index === 0) {
     return {
+      piece: "flight",
       index,
       seed: 1982,
       frames: 16 * FPS,
@@ -89,6 +91,7 @@ export function makeTake(index: number): Take {
   const seconds = frames / FPS;
   const { side, turned } = sideOf(index);
   return {
+    piece: "flight",
     index,
     seed: 1982 + index * 104729,
     frames,
@@ -118,11 +121,41 @@ export interface Camera {
   right: Vec3;
   up: Vec3;
   fwd: Vec3;
+  /** Vertical field of view, in radians. */
+  fovY: number;
+  /** Distance the lens is focused at, in metres. */
+  focus: number;
+  /** Width of the lens opening, in metres: how fast things blur away from the focus. 0 keeps everything sharp. */
+  aperture: number;
 }
 
-const TAU = Math.PI * 2;
+export const TAU = Math.PI * 2;
 
-export function cameraAt(take: Take, t: number): Camera {
+/** Turn a heading (left of grid north), a downward tilt and a roll, all in radians, into the camera's axes. */
+export function aim(
+  yaw: number,
+  pitch: number,
+  roll: number,
+): Pick<Camera, "right" | "up" | "fwd"> {
+  // Grid north is -Z.
+  const fwd: Vec3 = [
+    -Math.sin(yaw) * Math.cos(pitch),
+    -Math.sin(pitch),
+    -Math.cos(yaw) * Math.cos(pitch),
+  ];
+  const levelRight: Vec3 = [Math.cos(yaw), 0, -Math.sin(yaw)];
+  const levelUp = cross(levelRight, fwd);
+  const cr = Math.cos(roll);
+  const sr = Math.sin(roll);
+  const right = normalize([
+    levelRight[0] * cr + levelUp[0] * sr,
+    levelRight[1] * cr + levelUp[1] * sr,
+    levelRight[2] * cr + levelUp[2] * sr,
+  ]);
+  return { right, up: cross(right, fwd), fwd };
+}
+
+export function flightCameraAt(take: FlightTake, t: number): Camera {
   // Slow drift of the mount plus the faster shudder of the airframe.
   const w = t + take.sway;
   const yaw =
@@ -148,23 +181,7 @@ export function cameraAt(take: Take, t: number): Camera {
     -take.forwardSpeed * t,
   ];
 
-  // Grid north is -Z; the camera looks a little to one side of it and down.
-  const fwd: Vec3 = [
-    -Math.sin(yaw) * Math.cos(pitch),
-    -Math.sin(pitch),
-    -Math.cos(yaw) * Math.cos(pitch),
-  ];
-  const levelRight: Vec3 = [Math.cos(yaw), 0, -Math.sin(yaw)];
-  const levelUp = cross(levelRight, fwd);
-  const cr = Math.cos(roll);
-  const sr = Math.sin(roll);
-  const right = normalize([
-    levelRight[0] * cr + levelUp[0] * sr,
-    levelRight[1] * cr + levelUp[1] * sr,
-    levelRight[2] * cr + levelUp[2] * sr,
-  ]);
-  const up = cross(right, fwd);
-  return { pos, right, up, fwd };
+  return { pos, ...aim(yaw, pitch, roll), fovY: FOV_Y, focus: Infinity, aperture: 0 };
 }
 
 export interface Helicopter {
@@ -236,7 +253,7 @@ function sweepAt(t: number): number {
  * the blocks ahead of it. In the original it crosses the lower-left of frame
  * mid-shot; other takes place it by the same rule relative to their own camera.
  */
-export function helicopterAt(take: Take, t: number): Helicopter {
+export function helicopterAt(take: FlightTake, t: number): Helicopter {
   const { side, helicopter: plan } = take;
   // Its own clock: 5 is the moment it stood where the original's did at five seconds.
   const own = t - (plan.time - 5);
@@ -265,7 +282,7 @@ export function helicopterAt(take: Take, t: number): Helicopter {
   if (!plan.present) return { origin, velocity, pos, spot, lamp: 0, beacon: 0 };
 
   // The lamp flares as the beam swings toward the lens and dims as it swings away.
-  const cam = cameraAt(take, t).pos;
+  const cam = flightCameraAt(take, t).pos;
   const away: Vec3 = [cam[0] - pos[0], cam[1] - pos[1], cam[2] - pos[2]];
   const toCam = normalize(away);
   // It is aimed at the ground ahead, so less of it reaches the lens as it passes beneath.

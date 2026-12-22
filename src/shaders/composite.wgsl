@@ -113,15 +113,20 @@ fn fs(in: VOut) -> @location(0) vec4f {
   // A very wide blur of the frame, read from just below, so each cluster of far
   // lights lifts a warm smudge into the air over itself and dark country stays dark.
   let haze = textureSampleLevel(hazeTex, samp, uv + vec2f(0.0, 0.012), 0.0).rgb;
-  col += haze * vec3f(1.0, 0.74, 0.5) * (HAZE * band);
+  // Whatever part of the pixel a building covers shows neither the sky nor the ground behind it.
+  let bare = 1.0 - textureSampleLevel(facadeTex, samp, uv, 0.0).a;
+  col += haze * vec3f(1.0, 0.74, 0.5) * (HAZE * band * bare);
+  // Higher up, the same light spread thin over the whole sky. It is what a building's outline shows against.
+  let dome = smoothstep(-0.02, 0.0, above) * (0.75 * exp(-max(above, 0.0) / 0.07) + 0.25 * exp(-max(above, 0.0) / 0.35));
+  col += vec3f(1.0, 0.72, 0.52) * (g.night.w * dome * bare);
 
   // Where this pixel's line of sight meets the ground, and what is there.
   let reach = g.camPos.y / max(-ray.y, 0.004);
   let spot = g.camPos.xz + ray.xz * reach;
   let footprint = abs(dpdx(spot)) + abs(dpdy(spot));
-  let lit = textureSampleLevel(hazeTex, samp, uv, 0.0).rgb * GROUND_NEAR + GROUND_SKY;
+  let lit = textureSampleLevel(hazeTex, samp, uv, 0.0).rgb * (GROUND_NEAR * mix(1.0, 0.4, g.scene.x)) + GROUND_SKY;
   let seen = step(0.004, -ray.y) * (1.0 - smoothstep(2500.0, 7000.0, reach));
-  col += lit * (groundTone(spot, footprint) * seen);
+  col += lit * (groundTone(spot, footprint, abs(blurAt(reach))) * seen * bare);
 
   let corner = length(cc * vec2f(aspect, 1.0)) / length(vec2f(aspect, 1.0) * 0.5);
   let falloff = 1.0 - VIGNETTE * corner * corner;
