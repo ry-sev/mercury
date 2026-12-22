@@ -172,7 +172,8 @@ function covers(
   );
 }
 
-const STEP = 0.2;
+/** Seconds between the moments at which traffic is tried out. */
+export const STEP = 0.2;
 /** Points along each vehicle that are kept clear of the others. */
 const RIBS = 6;
 
@@ -280,6 +281,69 @@ export function manoeuvre(
     }
   });
   return vehicles.filter((v) => !gone.has(v));
+}
+
+/** A driver who is this many seconds out with a light has not jumped it. */
+const GRACE = 1;
+
+/**
+ * Leave out anyone who would run a red light. Each light's own queue and platoon
+ * keep to it, but cars that set off from one junction know nothing of the next.
+ * `box` is the ground inside the stop lines, and `red` says whether the avenue,
+ * or else the cross street, is held at a given time.
+ */
+export function obeySignal(
+  vehicles: readonly Vehicle[],
+  box: Area,
+  red: (avenue: boolean, t: number) => boolean,
+  seconds: number,
+  ease: number,
+): Vehicle[] {
+  const inside = (p: Spot): boolean =>
+    Math.abs(p.x - box.x) < box.halfX && Math.abs(p.z - box.z) < box.halfZ;
+  return vehicles.filter((v) => {
+    let before = inside(placed(v, 0, 0, ease));
+    for (let t = STEP; t < seconds + 0.5; t += STEP) {
+      const p = placed(v, 0, t, ease);
+      const now = inside(p);
+      if (now && !before) {
+        const avenue = Math.abs(p.uz) > Math.abs(p.ux);
+        return !(red(avenue, t - GRACE) && red(avenue, t + GRACE));
+      }
+      before = now;
+    }
+    return true;
+  });
+}
+
+/** A patch of road, square to the avenue. */
+export interface Area {
+  x: number;
+  z: number;
+  halfX: number;
+  halfZ: number;
+}
+
+/** Whether there is a vehicle on a patch of road, at every STEP seconds of the take. */
+export function busyTimes(
+  vehicles: readonly Vehicle[],
+  { x, z, halfX, halfZ }: Area,
+  seconds: number,
+  ease: number,
+): boolean[] {
+  const times: boolean[] = Array.from({ length: Math.ceil((seconds + 0.5) / STEP) }, () => false);
+  for (const v of vehicles) {
+    // Nothing gets further than this in a take.
+    const reach = Math.hypot(v.vx, v.vz) * (seconds + 1) + 40;
+    if (Math.abs(v.x - x) > reach || Math.abs(v.z - z) > reach) continue;
+    const { halfWidth, length } = SIZES[v.kind];
+    for (let k = 0; k < times.length; k++)
+      for (let r = 0; r < RIBS && !times[k]; r++) {
+        const p = placed(v, (length * r) / (RIBS - 1), k * STEP, ease);
+        times[k] = Math.abs(p.x - x) < halfX + halfWidth && Math.abs(p.z - z) < halfZ + halfWidth;
+      }
+  }
+  return times;
 }
 
 /** Leave out of a crowd anyone a turning vehicle would run into. */

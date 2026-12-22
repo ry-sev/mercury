@@ -2,6 +2,7 @@ import type { RGB } from "@/city.ts";
 import { type Building, FACADE } from "@/downtown.ts";
 import { mulberry32 } from "@/random.ts";
 import { CROSSING, type TowerTake } from "@/tower.ts";
+import { type Area, STEP } from "@/traffic.ts";
 
 /** Light from a shop or a sign that lands on the pavement. */
 export interface Spill {
@@ -20,6 +21,15 @@ export interface Junction {
   change: number;
 }
 
+/** What the people on foot need to know about the traffic. */
+export interface Roads {
+  junction: Junction;
+  /** Where along the avenue there are cross streets with traffic on them. */
+  crossStreets: readonly number[];
+  /** Whether there is a vehicle on a patch of road, at every STEP seconds of the take. */
+  busy: (area: Area) => readonly boolean[];
+}
+
 export interface StreetLife {
   parts: Building[];
   spills: Spill[];
@@ -32,6 +42,11 @@ export const PERSON_FLOATS = 16;
 /** Kerb to building, either side of the avenue's centre line. */
 const KERB = 14.4;
 const WALKED = 21;
+/** How far out from the middle of the avenue, and of the cross street, vehicles come. */
+const AVENUE_HALF = 10;
+const STREET_HALF = 8;
+/** A time after the end of any take. */
+const NEVER = 1e6;
 /** Nobody nearer than this to the horizon can be made out, so nobody is put there. */
 const FURTHEST = -1500;
 
@@ -76,7 +91,7 @@ const CANVAS: readonly RGB[] = [
 export function openShops(
   take: TowerTake,
   buildings: readonly Building[],
-  junction: Junction,
+  roads: Roads,
   paved: (x: number, z: number) => boolean,
 ): StreetLife {
   const rng = mulberry32(take.seed ^ 0x5409);
@@ -290,7 +305,7 @@ export function openShops(
     });
 
   // In a time-lapse nobody keeps still for long enough to be photographed.
-  const people = take.setUp === "lapse" ? new Float32Array(0) : crowd(take, windows, junction, rng);
+  const people = take.setUp === "lapse" ? new Float32Array(0) : crowd(take, windows, roads, rng);
   return { parts, spills, people };
 }
 
@@ -310,7 +325,7 @@ const CLOTHES: readonly RGB[] = [
 function crowd(
   take: TowerTake,
   windows: readonly { x: number; z: number }[],
-  junction: Junction,
+  { junction, crossStreets, busy }: Roads,
   rng: () => number,
 ): Float32Array<ArrayBuffer> {
   const list: number[] = [];
@@ -321,17 +336,17 @@ function crowd(
     list.push(x, z, 1.55 + 0.3 * rng(), rng());
     list.push(cloth[0] * tone, cloth[1] * tone, cloth[2] * tone, 0);
     list.push(vx, vz, 0, 0);
-    list.push(go > 0 ? -5 : 1e6, go > 0 ? go : 1e6, 0, 0);
+    list.push(go > 0 ? -5 : NEVER, go > 0 ? go : NEVER, 0, 0);
   };
   const pace = (): number => 1.1 + 0.5 * rng();
   const { seconds } = take;
 
-  /** Walking along the avenue, alone or in company, and never out into the cross street. */
+  /** Walking along the avenue, alone or in company, and never out into a cross street. */
   const stroll = (z: number): void => {
     const x = (rng() < 0.5 ? -1 : 1) * (KERB + 0.6 + (WALKED - KERB - 1) * rng());
     const v = pace() * (rng() < 0.5 ? -1 : 1);
     const end = z + v * seconds;
-    if (Math.min(z, end) < CROSSING + 13 && Math.max(z, end) > CROSSING - 13) return;
+    if (crossStreets.some((at) => Math.min(z, end) < at + 13 && Math.max(z, end) > at - 13)) return;
     add(x, z, 0, v);
     if (rng() < 0.38) add(x + (rng() < 0.5 ? -0.65 : 0.65), z + 0.3 * (rng() - 0.5), 0, v);
   };
@@ -351,24 +366,43 @@ function crowd(
   }
 
   // At the crossing. Whoever has the light is part way over and gets there before
-  // it changes; everyone else is standing at the kerb until it does.
+  // it changes; everyone else is standing at the kerb until it does. Nobody is on
+  // the road while a vehicle uses their crosswalk, whether it is clearing the
+  // junction or turning: they wait for a gap long enough, all take if need be.
   const { avenueRed, change } = junction;
+  const crosswalks = [-1, 1].map((side) => ({
+    overAvenue: busy({ x: 0, z: CROSSING + side * 12.2, halfX: AVENUE_HALF, halfZ: 1.6 }),
+    overStreet: busy({ x: side * 15.6, z: CROSSING, halfX: 1.6, halfZ: STREET_HALF }),
+  }));
+  const clear = (times: readonly boolean[], from: number, to: number): boolean =>
+    !times.slice(Math.max(0, Math.floor(from / STEP)), Math.ceil(to / STEP) + 1).includes(true);
   for (let n = 0; n < 20; n++) {
     const overAvenue = n % 2 === 0;
     const v = 1.3 + 0.4 * rng();
     const dir = rng() < 0.5 ? -1 : 1;
     const half = overAvenue ? 13 : 9.5;
-    const lane = (overAvenue ? 12.2 : 15.6) + 1.1 * (rng() * 2 - 1);
-    const line = (rng() < 0.5 ? -1 : 1) * lane;
-    const moving = overAvenue === avenueRed;
-    let along: number;
+    const road = overAvenue ? AVENUE_HALF : STREET_HALF;
+    const side = rng() < 0.5 ? 0 : 1;
+    const line = (side === 0 ? -1 : 1) * ((overAvenue ? 12.2 : 15.6) + 1.1 * (rng() * 2 - 1));
+    const times = crosswalks[side]![overAvenue ? "overAvenue" : "overStreet"];
+    const left = Math.min(v * change * (0.35 + 0.6 * rng()), 2 * half);
+    let along = dir * (half - left);
     let go = 0;
-    if (moving) {
-      const left = v * change * (0.35 + 0.6 * rng());
-      along = dir * (half - Math.min(left, 2 * half));
-    } else {
-      along = -dir * (half + 0.6 + 0.9 * rng());
-      go = change + 0.5 + 1.2 * rng();
+    if (overAvenue !== avenueRed || !clear(times, 0, (left - half + road) / v)) {
+      const back = half + 0.6 + 0.9 * rng();
+      along = -dir * back;
+      go = NEVER;
+      // They lean into the first step a little before their time.
+      const across = (back + road) / v;
+      for (
+        let t = change + 0.5 + 1.2 * rng();
+        overAvenue !== avenueRed && t < seconds;
+        t += 0.2 + 0.4 * rng()
+      )
+        if (clear(times, t - 0.5, t + across + 0.5)) {
+          go = t;
+          break;
+        }
     }
     if (overAvenue) add(along, CROSSING + line, dir * v, 0, go);
     else add(line, CROSSING + along, 0, dir * v, go);

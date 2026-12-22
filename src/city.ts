@@ -1,6 +1,6 @@
 import { type Building, type GlowMap, glowMap, layDowntown, nearestFirst } from "@/downtown.ts";
 import { raiseHouses } from "@/houses.ts";
-import { type Junction, PERSON_FLOATS, openShops } from "@/shops.ts";
+import { type Junction, PERSON_FLOATS, type Roads, openShops } from "@/shops.ts";
 import { smoothstep } from "@/math.ts";
 import { mulberry32 } from "@/random.ts";
 import { ASPECT } from "@/shot.ts";
@@ -11,9 +11,11 @@ import {
   type Road,
   type Vehicle,
   bodies,
+  busyTimes,
   extraLength,
   lampsOf,
   manoeuvre,
+  obeySignal,
   pickKind,
   stepAside,
 } from "@/traffic.ts";
@@ -1291,6 +1293,8 @@ export function buildCity(take: Take): City {
   const START_WAVE = layout.traffic.startWave;
   /** Signals run a cycle of half green, half red (screen time). */
   const SIGNAL_HALF = 9;
+  /** By the tower people are seen to cross, at a walk, so there the lights hold this long once they change. */
+  const CROSSING_HOLD = 24;
 
   /** Matches the shader: a smooth max(x, 0), used to work out where a braking car comes to rest. */
   const since = (x: number): number => 0.5 * (x + Math.sqrt(x * x + layout.traffic.ease));
@@ -1341,7 +1345,7 @@ export function buildCity(take: Take): City {
   /** Light the vehicles noted down, once it is settled where each of them goes. */
   function lightVehicles(): void {
     const { overhead, streams, ease } = layout.traffic;
-    if (!streams)
+    if (!streams) {
       vehicles = manoeuvre(
         vehicles,
         take.seconds,
@@ -1349,6 +1353,16 @@ export function buildCity(take: Take): City {
         (x, z) => Math.abs(x) < 900 && z < 900 && z > -2400,
         wheels,
       );
+      const { avenueRed, change } = junction;
+      vehicles = obeySignal(
+        vehicles,
+        { x: 0, z: CROSSING, halfX: 23, halfZ: 15 },
+        (avenue, t) =>
+          avenue === avenueRed ? t < change : t > change && t < change + CROSSING_HOLD,
+        take.seconds,
+        ease,
+      );
+    }
     for (const v of vehicles) {
       // An indicator's lamps blink together, so all of a vehicle's share a number.
       const own = wheels();
@@ -1382,8 +1396,8 @@ export function buildCity(take: Take): City {
    * Traffic on one approach to a signal. `line` is where the first car stops,
    * `(ux, uz)` the direction of travel, and the lanes sit `side` metres across
    * it. If the light is red at the start a queue is waiting and pulls away in a
-   * wave at `greenAt`; otherwise a platoon runs through until `redAt`, and the
-   * cars behind it brake into a queue that is released when the light changes back.
+   * wave at `change`; otherwise a platoon runs through until then, and the cars
+   * behind it brake into a queue that is released when the light changes `back`.
    */
   function approach(
     lineX: number,
@@ -1393,6 +1407,7 @@ export function buildCity(take: Take): City {
     lanes: readonly number[],
     redAtStart: boolean,
     change: number,
+    back: number,
     dim: number,
     open: boolean,
   ): void {
@@ -1412,25 +1427,25 @@ export function buildCity(take: Take): City {
       const gap = (): number => 5.5 + 7 * rng() ** 2 + (rng() < 0.12 ? 7 : 0);
       // Most queues are a few cars; now and then a long one.
       const length = (): number => 1 + Math.floor(9 * rng() ** 2);
-      let back = 2 * rng();
+      let behind = 2 * rng();
       // Whatever a long vehicle takes up beyond a car's length, on top of the gap behind it.
       let extra = 0;
       if (redAtStart) {
         const waiting = length();
         let k = 0;
-        for (; k < waiting; k++, back += gap() + extra) {
-          const [x, z] = at(back);
+        for (; k < waiting; k++, behind += gap() + extra) {
+          const [x, z] = at(behind);
           const go = change + 0.5 + k * START_WAVE + 0.15 * rng();
-          extra = car(road, x, z, vx, vz, -100, go, dim, meets(back));
+          extra = car(road, x, z, vx, vz, -100, go, dim, meets(behind));
         }
         // Latecomers that roll up and join the back of the queue before it moves.
         let arrive = 0.8 + 2 * rng();
         for (
           const last = k + 3;
           arrive < change - 0.5 && k < last;
-          k++, back += gap() + extra, arrive += 0.9 + 1.6 * rng()
+          k++, behind += gap() + extra, arrive += 0.9 + 1.6 * rng()
         ) {
-          const off = back + speed * (arrive + since(-arrive));
+          const off = behind + speed * (arrive + since(-arrive));
           const [x, z] = at(off);
           const go = change + 0.5 + k * START_WAVE;
           extra = car(road, x, z, vx, vz, arrive, go, dim, meets(off));
@@ -1448,10 +1463,10 @@ export function buildCity(take: Take): City {
         // And the ones that do not.
         const caught = length();
         let arrive = change + 0.4;
-        for (let k = 0; k < caught; k++, back += gap() + extra, arrive += 0.35 + 0.6 * rng()) {
-          const off = back + speed * (arrive + since(-arrive));
+        for (let k = 0; k < caught; k++, behind += gap() + extra, arrive += 0.35 + 0.6 * rng()) {
+          const off = behind + speed * (arrive + since(-arrive));
           const [x, z] = at(off);
-          const go = change + SIGNAL_HALF + 0.5 + k * START_WAVE;
+          const go = back + 0.5 + k * START_WAVE;
           extra = car(road, x, z, vx, vz, arrive, go, dim, meets(off));
         }
       }
@@ -1463,8 +1478,7 @@ export function buildCity(take: Take): City {
    * green on the far side, on the same clock as the traffic they stop.
    * A standing lamp with a stop and a go time changes brightness between them.
    */
-  function signals(z: number, avenueRed: boolean, change: number): void {
-    const back = change + SIGNAL_HALF;
+  function signals(z: number, avenueRed: boolean, change: number, back: number): void {
     const show = (x: number, y: number, col: RGB, from: number, to: number, lit: boolean): void => {
       // `lit` lamps burn except between the two times; the others only between them.
       const K = 400;
@@ -1487,15 +1501,17 @@ export function buildCity(take: Take): City {
     const phase = ihash(j, 7, 77) * SIGNAL_HALF * 2;
     const avenueRed = phase >= SIGNAL_HALF;
     const change = Math.max(0.6, (avenueRed ? SIGNAL_HALF * 2 : SIGNAL_HALF) - phase);
+    const byTower = layout.traffic.close && z === CROSSING;
+    const back = change + (byTower ? CROSSING_HOLD : SIGNAL_HALF);
     if (z === CROSSING) junction = { avenueRed, change };
     if (layout.traffic.streams) continue;
-    if (layout.traffic.close) signals(z, avenueRed, change);
+    if (layout.traffic.close) signals(z, avenueRed, change, back);
     // Northbound traffic stops on the near side of the junction, southbound on the far side.
-    approach(0, z + 16, 0, -1, [4, 7.5], avenueRed, change, 1, cls >= 2);
-    approach(0, z - 16, 0, 1, [4, 7.5], avenueRed, change, 1, cls >= 2);
+    approach(0, z + 16, 0, -1, [4, 7.5], avenueRed, change, back, 1, cls >= 2);
+    approach(0, z - 16, 0, 1, [4, 7.5], avenueRed, change, back, 1, cls >= 2);
     if (cls >= 2) {
-      approach(-24, z, 1, 0, [5.5], !avenueRed, change, 0.6, true);
-      approach(24, z, -1, 0, [5.5], !avenueRed, change, 0.6, true);
+      approach(-24, z, 1, 0, [5.5], !avenueRed, change, back, 0.6, true);
+      approach(24, z, -1, 0, [5.5], !avenueRed, change, back, 0.6, true);
     }
   }
 
@@ -1614,7 +1630,12 @@ export function buildCity(take: Take): City {
     for (const l of downtown.lights)
       push(l.x, l.z, l.y, l.rgb, l.gain, 0, 0, 0, 1, 1, FREE, FREE, 0, l.blink);
     glow = glowMap(map, data, count, INSTANCE_FLOATS);
-    const street = openShops(take, buildings, junction, (x, z) => {
+    const roads: Roads = {
+      junction,
+      crossStreets: junctions.filter((j) => j.cls >= 2).map((j) => j.z),
+      busy: (area) => busyTimes(vehicles, area, take.seconds, layout.traffic.ease),
+    };
+    const street = openShops(take, buildings, roads, (x, z) => {
       const i = Math.floor((x - map.x0) / map.cell);
       const j = Math.floor((z - map.z0) / map.cell);
       return i >= 0 && j >= 0 && i < mapW && j < mapH && paved[j * mapW + i] !== 0;
