@@ -13,7 +13,7 @@ struct Globals {
   beamA: vec4f,      // searchlight origin, radius there
   beamB: vec4f,      // far end of the searchlight beam, where its axis meets the ground, radius there
   beamColor: vec4f,  // rgb, already scaled by how brightly the lamp is burning
-  display: vec4f,    // brightest white the screen is asked for, relative to ordinary white (1 unless HDR)
+  display: vec4f,    // brightest white the screen is asked for, relative to ordinary white (1 unless HDR); 1 if low buildings stand along the flight
   streets: vec4f,    // street map: world x, z of its first cell, then 1 / its size in metres
   focus: vec4f,      // blur in px per unit of (1 / distance), 1 / focused distance, near plane, far plane
   scene: vec4f,      // 1 if buildings stand in the city, softness of a vehicle's stop (s^2), reach of its headlights (m), how far roofs and trees hide lamps (1 = as from the air)

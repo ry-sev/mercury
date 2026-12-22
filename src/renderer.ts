@@ -1,6 +1,7 @@
 import { type City, FREE, INSTANCE_FLOATS, trafficFor } from "@/city.ts";
 import type { GpuContext } from "@/gpu.ts";
 import { Facades } from "@/facades.ts";
+import { HousesPass } from "@/houses-pass.ts";
 import { multiply, perspective, viewFromBasis } from "@/math.ts";
 import { type Camera, FPS, SHUTTER, helicopterAt } from "@/shot.ts";
 import { type Piece, type Take, cameraAt } from "@/take.ts";
@@ -121,6 +122,7 @@ export class Renderer {
   private readonly poolsPipeline: GPURenderPipeline;
   private readonly beamPipeline: GPURenderPipeline;
   private readonly sheenPipeline: GPURenderPipeline;
+  private readonly houses: HousesPass;
   private readonly downPipeline: GPURenderPipeline;
   private readonly upPipeline: GPURenderPipeline;
   private readonly compositePipeline: GPURenderPipeline;
@@ -260,6 +262,7 @@ export class Renderer {
     this.beamPipeline = scenePipeline("beam", beamSrc, false);
     this.sheenPipeline = scenePipeline("sheen", sheenSrc, true);
     this.facades = new Facades(device, globalsLayout, instanceLayout, ADDITIVE);
+    this.houses = new HousesPass(device, globalsLayout, instanceLayout, ADDITIVE);
 
     const postModule = device.createShaderModule({ label: "post", code: postSrc });
     this.downPipeline = device.createRenderPipeline({
@@ -320,6 +323,8 @@ export class Renderer {
     this.hasBuildings = city.buildings.length > 0;
     this.facades.setCity(city);
     if (this.hasBuildings) this.facades.resize(this.width, this.height);
+    this.houses.setHouses(city.houses);
+    if (this.houses.any) this.houses.resize(this.width, this.height);
     this.bind();
   }
 
@@ -345,7 +350,11 @@ export class Renderer {
         ],
       });
     this.bareGroup = group(this.globalsBuffer, noDepth, noFacade);
-    const drawn = this.hasBuildings ? this.facades.views : null;
+    const drawn = this.hasBuildings
+      ? this.facades.views
+      : this.houses.any
+        ? this.houses.views
+        : null;
     this.globalsGroup = drawn
       ? group(this.globalsBuffer, drawn.depth, drawn.finished)
       : this.bareGroup;
@@ -414,10 +423,9 @@ export class Renderer {
         { binding: 4, resource: this.downViews[4]! },
       ],
     });
-    if (this.hasBuildings) {
-      this.facades.resize(width, height);
-      this.bind();
-    }
+    if (this.hasBuildings) this.facades.resize(width, height);
+    if (this.houses.any) this.houses.resize(width, height);
+    if (this.hasBuildings || this.houses.any) this.bind();
   }
 
   /** The part of the shared numbers that depends on where a view is seen from and how big it is drawn. */
@@ -510,7 +518,7 @@ export class Renderer {
       u.set([heli.spot[0], heli.spot[1], heli.spot[2], beam.radiusAtGround], 72);
       u.set([beam.rgb[0] * heli.lamp, beam.rgb[1] * heli.lamp, beam.rgb[2] * heli.lamp, 0], 76);
     }
-    u.set([this.hdr ? look.hdrPeak : 1, 0, 0, 0], 80);
+    u.set([this.hdr ? look.hdrPeak : 1, this.houses.any ? 1 : 0, 0, 0], 80);
     u.set([this.hasBuildings ? 1 : 0, trafficFor(take).ease, look.headlightReach, look.cover], 92);
     u.set([0, 0, 0, 1], 96);
     const reflections = tower ? this.setTower(tower, cam, t) : [];
@@ -581,6 +589,8 @@ export class Renderer {
       });
     }
 
+    if (this.houses.any) this.houses.draw(encoder, this.bareGroup!);
+
     const scene = encoder.beginRenderPass({
       colorAttachments: [
         { view: this.sceneView, clearValue: [0, 0, 0, 1], loadOp: "clear", storeOp: "store" },
@@ -602,6 +612,7 @@ export class Renderer {
       scene.draw(4, this.cityCount);
       this.facades.lay(scene, this.cityCount);
     }
+    if (this.houses.any) this.houses.lay(scene);
     scene.setPipeline(this.lightsPipeline);
     scene.setVertexBuffer(0, this.cityBuffer);
     scene.draw(4, this.cityCount);

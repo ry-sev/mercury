@@ -1,4 +1,5 @@
 import { type Building, type GlowMap, glowMap, layDowntown, nearestFirst } from "@/downtown.ts";
+import { raiseHouses } from "@/houses.ts";
 import { type Junction, openShops } from "@/shops.ts";
 import { smoothstep } from "@/math.ts";
 import { mulberry32 } from "@/random.ts";
@@ -48,6 +49,8 @@ export interface City {
   glow: GlowMap | null;
   /** The people on the pavements, in the same form as the lights. */
   people: Float32Array<ArrayBuffer>;
+  /** Only in the flight: the low buildings near its path. */
+  houses: Float32Array<ArrayBuffer>;
 }
 
 export type RGB = readonly [number, number, number];
@@ -1587,22 +1590,21 @@ export function buildCity(take: Take): City {
     plan[n * 2 + 1] = near[n]!;
   }
 
-  return {
-    instances: data.subarray(0, count * INSTANCE_FLOATS),
-    count,
-    streets: {
-      data: plan,
-      width: mapW,
-      height: mapH,
-      x0: layout.map.x0,
-      z0: layout.map.z0,
-      spanX: layout.map.spanX,
-      spanZ: layout.map.spanZ,
-    },
-    buildings,
-    glow,
-    people,
+  const instances = data.subarray(0, count * INSTANCE_FLOATS);
+  const streets: StreetMap = {
+    data: plan,
+    width: mapW,
+    height: mapH,
+    x0: layout.map.x0,
+    z0: layout.map.z0,
+    spanX: layout.map.spanX,
+    spanZ: layout.map.spanZ,
   };
+  const houses =
+    take.piece === "flight"
+      ? raiseHouses(instances, count, INSTANCE_FLOATS, streets, -(layout.travel + 2000), nearest)
+      : new Float32Array(0);
+  return { instances, count, streets, buildings, glow, people, houses };
 }
 
 /** Drop the standing lamps that a building has been put on top of. Returns how many lights are left. */

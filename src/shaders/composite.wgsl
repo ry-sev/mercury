@@ -127,6 +127,8 @@ fn fs(in: VOut) -> @location(0) vec4f {
   let lit = textureSampleLevel(hazeTex, samp, uv, 0.0).rgb * (GROUND_NEAR * mix(1.0, 0.4, g.scene.x)) + GROUND_SKY;
   let seen = step(0.004, -ray.y) * (1.0 - smoothstep(2500.0, 7000.0, reach));
   col += lit * (groundTone(spot, footprint, abs(blurAt(reach))) * seen * bare);
+  // The flight's low buildings catch it too.
+  col += lit * (1.5 * g.display.y * seen * (1.0 - bare));
 
   let corner = length(cc * vec2f(aspect, 1.0)) / length(vec2f(aspect, 1.0) * 0.5);
   let falloff = 1.0 - VIGNETTE * corner * corner;

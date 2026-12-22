@@ -167,6 +167,22 @@ fn vs(
     }
   }
 
+  if (g.display.y > 0.5) {
+    // The flight's low buildings. Looked at in five places, so that a lamp dims
+    // as it goes behind a roof and does not just vanish.
+    let p = (p0 + p1) * 0.5;
+    let e = max(g.optics.y * s, 0.8);
+    var seen = step(c1.w * 0.998 - 1.0, buildingAt(p)) * 2.0;
+    seen += step(c1.w * 0.998 - 1.0, buildingAt(p + vec2f(e, 0.0)));
+    seen += step(c1.w * 0.998 - 1.0, buildingAt(p - vec2f(e, 0.0)));
+    seen += step(c1.w * 0.998 - 1.0, buildingAt(p + vec2f(0.0, e)));
+    seen += step(c1.w * 0.998 - 1.0, buildingAt(p - vec2f(0.0, e)));
+    if (seen <= 0.0) {
+      return out;
+    }
+    level *= seen / 6.0;
+  }
+
   // Distant lamps are seen through kilometres of unsteady air, which spreads them a little.
   var sigma = max(g.optics.y * s, 0.8) * (1.0 + 0.35 * smoothstep(7000.0, 40000.0, dist));
   if (a.w < 0.0) {
